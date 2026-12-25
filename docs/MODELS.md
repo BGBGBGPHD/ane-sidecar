@@ -19,16 +19,21 @@ For supported pre-converted bundles, end users do **not** need Python, `uv`, or 
 # View built-in catalog of pre-converted ANE bundles
 ane-sidecar models catalog
 
-# Download & install directly in Rust (supports optional --sha256, --url, --repo, --force)
-ane-sidecar pull bge-small-en-v1.5
-ane-sidecar pull ms-marco-minilm-l6
-ane-sidecar pull qwen3-embedding-0.6b-int8
+# One-command quickstart (pulls starter 4D models, indexes & serves locally)
+ane-sidecar up --open        # English 4D ANE (bge-small-en-v1.5-ane4d + ms-marco-minilm-l6-ane4d)
+ane-sidecar up --zh --open   # Chinese / Multilingual 4D ANE (paraphrase-multilingual-minilm-ane4d)
+ane-sidecar up --int8 --open # Compact W8A16 INT8 (~35 MB embedder)
+
+# Download & install directly in Rust (defaults to GitHub Releases `models-v1`)
+ane-sidecar pull bge-small-en-v1.5-ane4d
+ane-sidecar pull ms-marco-minilm-l6-ane4d
+ane-sidecar pull paraphrase-multilingual-minilm-ane4d
 
 # Run readiness diagnostics (chip profile, cache, power telemetry, model audits)
 ane-sidecar doctor
 ```
 
-Maintainers can package deterministic release tarballs (`<name>.tar.gz` with SHA-256 digests, supporting both `macos15` multi-function and `macos14` `bucket_files` layouts) and optionally upload them to HuggingFace Hub using `converter/publish_hf.py` (default repo: `ane-sidecar/ane-sidecar-models`, overridable via `ANE_SIDECAR_HF_REPO`).
+By default, `ane-sidecar pull` fetches `<name>.tar.gz` and `SHA256SUMS.txt` from GitHub Releases `models-v1` (override the base URL with `ANE_SIDECAR_MODEL_BASE_URL`, pull from Hugging Face with `--repo <hf-org/repo>`, or pass `--url <tarball> --sha256 <hex>`). Maintainers can package deterministic release tarballs (`macos15` multi-function and `macos14` `bucket_files` layouts) using `converter/publish_hf.py --package-only`.
 
 ---
 
@@ -51,14 +56,14 @@ Maintainers can package deterministic release tarballs (`<name>.tar.gz` with SHA
 
 *(Note: `qwen3-embedding-0.6b-int8` converter `model_manifest.json` Python CoreML latency is `11.303 ms` @ `s=128` / `77.943 ms` @ `s=512` / `224.918 ms` @ `s=1024`, reported separately from the end-to-end Rust runtime latency `15.16 ms` / `300.66 ms`.)*
 
-### B. v0.3 / v0.4 Specialized Pipelines & Multimodal Targets
+### B. Specialized Pipelines & Multimodal Targets
 
 | Pipeline / Target | Tooling / Runtime | Description | Verification Status |
 | :--- | :--- | :--- | :--- |
-| **Stateful `MLState` Chunked Causal Prefill** | `crates/ane-coreml/src/stateful.rs`, `crates/ane-engine/src/stateful_embedder.rs` (`StatefulAneEmbedder`), `convert_qwen3_stateful.py` *(planned)* | Streams causal documents up to `32K+` tokens in fixed chunks (`DEFAULT_STATEFUL_CHUNK_SIZE = 512`, `DEFAULT_STATEFUL_MAX_SEQ_LEN = 32_768`) using macOS 15+ public `MLState` KV-cache buffers. | Rust runtime in-tree; converter & **Wave 2 M4 benchmark pending** |
+| **Stateful `MLState` Chunked Causal Prefill** | `crates/ane-coreml/src/stateful.rs`, `crates/ane-engine/src/stateful_embedder.rs` (`StatefulAneEmbedder`), `converter/convert_qwen3_stateful.py` | Streams causal documents in fixed chunks (`DEFAULT_STATEFUL_CHUNK_SIZE = 512`) using macOS 15+ public `MLState` KV-cache buffers and compact attention masks (`64 MiB → 576 KB`). | **8K FP16 verified on M4** (`qwen3-embedding-0.6b-8k-fp16`: `2048 tok` `cos=0.999723`, `4096 tok` `cos=0.999402`, `0` GPU ops, `79.94%` ops / `86.91%` cost; served on HTTP `/v1/embeddings`). 32K unshipped due to M4 attention-sink collapse. |
 | **4D Channels-First `Conv2d` Layout** | `converter/ane_4d_pass.py` | Apple `ml-ane-transformers`-style `(B, C, 1, S)` graph rewriter (`1×1` `Conv2d`, `LayerNorm4D`, split-head `bhst`/`bkhq` einsum attention) for BERT/MiniLM/XLM-RoBERTa encoders and rerankers. | **Verified M4 A/B (`ane_4d_ab_m4.json`, `multilingual_4d_ab_m4.json`):** `bge-small-en-v1.5` wins 6/7 (up to `1.595×`), `ms-marco-minilm-l6` wins 6/7 (up to `1.585×`), `paraphrase-multilingual-minilm` wins 6/7 (up to `1.614×`, `99.72–99.78%` ANE ops, `0` GPU). XLM-RoBERTa `bge-reranker-base-ane4d` converter-ready (local export pending weights). |
-| **2-Stage Bisected Pipeline** | `converter/bisect.py`, `crates/ane-coreml/src/pipeline.rs` (`CoreMLPipeline`) | Splits BERT/MiniLM encoders into `stage_0.mlpackage` + `stage_1.mlpackage` with float16 `hidden_states` handoff directly via `MLMultiArray`. | In-tree; **Wave 2 M4 benchmark pending** |
-| **`CLIP-ViT-B/32` Multimodal (Vision + Text)** | `convert_clip.py` *(planned)*, `vision.rs` *(planned)* | Dual-encoder vision + text embeddings targeting ANE via public CoreML APIs. | **v0.4 planned; pending Wave 2** |
+| **Multi-Stage Pipeline Execution (`CoreMLPipeline`)** | `converter/bisect.py`, `crates/ane-coreml/src/pipeline.rs` (`CoreMLPipeline`) | Chains sequential `.mlpackage` stages with float16 `hidden_states` handoff directly via `MLMultiArray` (no host `Vec<f32>` round-trips). | **4-stage verified** in `qwen3-embedding-0.6b-8k-fp16`; standalone 2-stage BERT/MiniLM bisection optional/experimental |
+| **`CLIP-ViT-B/32` Multimodal (Vision + Text)** | `converter/convert_clip.py`, `crates/ane-engine/src/vision.rs` (`AneClipEngine`) | Dual-encoder vision + text embeddings on ANE via public CoreML APIs (`embed-image` / `search-images`), pure-Rust BMP decoding, and macOS `/usr/bin/sips` preprocessing. | **Verified M4 (`clip-vit-base-patch32`, `288.85 MB`):** vision `315/315` (`100.0%` ANE, `0` GPU, `11.75 ms`), text `314/330` (`95.15%` ANE, `0` GPU, `2.96 ms`) |
 
 List all presets directly from the converter:
 
@@ -117,7 +122,13 @@ converter/.venv/bin/python converter/convert.py --model bge-reranker-v2-m3
 # Qwen3-Embedding-0.6B W8A16 INT8 (1024-tok, static RoPE + causal mask + in-graph pooling)
 converter/.venv/bin/python converter/convert_qwen3.py
 
-# Experimental 2-stage bisected BERT/MiniLM pipeline (Wave 2 benchmarks pending)
+# Qwen3-Embedding-0.6B 8K stateful MLState (4-stage FP16, compact masks)
+converter/.venv/bin/python converter/convert_qwen3_stateful.py
+
+# CLIP-ViT-B/32 dual-encoder multimodal (vision + text)
+converter/.venv/bin/python converter/convert_clip.py
+
+# Optional 2-stage bisected BERT/MiniLM pipeline
 converter/.venv/bin/python converter/bisect.py --model bge-small-en-v1.5
 ```
 

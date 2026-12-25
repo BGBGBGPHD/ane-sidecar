@@ -2,10 +2,10 @@
 
 `ane-sidecar` splits cleanly into two decoupled worlds:
 
-1. **Offline Python Converter (`converter/`)** — runs once per model on a developer machine using `PyTorch`, `transformers`, and `coremltools` to produce a verified multi-function (or `--compat macos14` per-bucket) `.mlpackage`, `tokenizer.json`, `model_manifest.json`, and `ref_check.json`. End users pulling pre-converted bundles via `ane-sidecar pull` do **not** need Python at all.
-2. **Native Rust Runtime (`crates/`)** — a single compiled binary (`ane-sidecar`) with **zero Python dependency** that compiles `.mlpackage` artifacts on first load via `CoreML.framework`, dispatches inference onto the Apple Neural Engine (ANE), manages the SQLite + FTS5 hybrid index, runs TEI-style continuous micro-batching, and serves OpenAI-compatible HTTP, a built-in telemetry dashboard, and MCP interfaces.
+1. **Offline Python Converter (`converter/`)** — runs once per model on a developer machine using `PyTorch`, `transformers`, and `coremltools` to produce a verified multi-function (or `--compat macos14` per-bucket) `.mlpackage`, `tokenizer.json`, `model_manifest.json`, and `ref_check.json`. End users pulling pre-converted bundles via `ane-sidecar pull` or `ane-sidecar up` do **not** need Python at all.
+2. **Native Rust Runtime (`crates/`)** — a single compiled binary (`ane-sidecar`) with **zero Python dependency** that compiles `.mlpackage` artifacts on first load via `CoreML.framework`, dispatches inference onto the Apple Neural Engine (ANE), manages the SQLite + FTS5 + `IVF-Flat + mmap` v2 hybrid index, runs adaptive TEI-style continuous micro-batching, and serves OpenAI-compatible HTTP, a built-in telemetry dashboard, and MCP interfaces.
 
-> **Apple APIs & Telemetry Honesty Notice:** **100% Public CoreML APIs (`MLModel`, `MLState`, `MLComputePlan`) for all inference & auditing; optional zero-sudo `libIOReport.dylib` for GPU Watt energy telemetry (graceful fallback if unavailable; `libIOReport` is a macOS system library, not a formal App Store public API).** GPU utilization % and memory counters come from macOS's standard `ioreg -r -c IOAccelerator -d 1` command.
+> **Apple APIs & Telemetry Notice:** Inference and auditing use 100% public CoreML APIs (`MLModel`, `MLState`, `MLComputePlan`). Optional zero-sudo `libIOReport.dylib` provides GPU Watt energy telemetry (graceful fallback if unavailable; disable with `--no-default-features`). GPU utilization % and memory counters come from macOS's `ioreg -r -c IOAccelerator -d 1` command.
 
 ---
 
@@ -17,10 +17,10 @@ The Cargo workspace contains five focused crates plus the offline converter pack
 flowchart TD
     CLI["ane-cli (binary: ane-sidecar)"]
     SRV["ane-server (axum HTTP + batcher + Dashboard + MCP)"]
-    IDX["ane-index (chunker + SQLite/FTS5 + watcher)"]
-    ENG["ane-engine (manifest + hub pull + tokenizer + embed/rerank)"]
-    CML["ane-coreml (objc2-core-ml + MLState + pipeline + audit + telemetry)"]
-    CONV["converter/ (offline Python: convert.py, convert_qwen3.py, ane_4d_pass.py, bisect.py, publish_hf.py)"]
+    IDX["ane-index (chunker + SQLite/FTS5 + IVF-Flat v2 + watcher)"]
+    ENG["ane-engine (manifest + hub pull + tokenizer + embed/rerank/vision)"]
+    CML["ane-coreml (objc2-core-ml + MLState + pipeline + qos + audit + telemetry)"]
+    CONV["converter/ (offline Python: convert.py, convert_qwen3.py, convert_qwen3_stateful.py, convert_clip.py, ane_4d_pass.py, bisect.py, publish_hf.py)"]
 
     CLI --> SRV
     CLI --> IDX
@@ -36,12 +36,12 @@ flowchart TD
 
 | Component | Key Modules | Responsibility |
 | :--- | :--- | :--- |
-| **`ane-coreml`** | `lib.rs`, `tensor.rs`, `chip.rs`, `stateful.rs`, `pipeline.rs`, `audit.rs`, `telemetry.rs`, `power.rs` | `CoreMLModel` handle pool, runtime `.mlpackage` → `.mlmodelc` compilation cache, `ChipProfile` (`M1–M5` auto-tuning), `CoreMLState` (`MLState`, macOS 15+) & N-D tensor builders, `CoreMLPipeline` multi-stage execution, `MLComputePlan` auditor, `ioreg` GPU utilization, and optional zero-sudo `libIOReport.dylib` GPU power sampler. |
-| **`ane-engine`** | `manifest.rs`, `hub.rs`, `embedding.rs`, `stateful_embedder.rs`, `reranker.rs` | `ModelManifest` validation (multi-function, legacy, and `--compat macos14` `bucket_files`), zero-Python `pull_model` Hub downloader with optional SHA-256 verification, HuggingFace `tokenizers` integration, bucket padding, `plan_batch_chunks` static batch packing, `AneEmbedder`, `StatefulAneEmbedder` (chunked `MLState` causal prefill), and `AneReranker`. *(Planned v0.4 multimodal `vision.rs` pending Wave 2.)* |
-| **`ane-index`** | `chunker.rs`, `store.rs`, `watcher.rs` | `.gitignore`-aware file collection (`ignore` crate), language-aware chunking (`MAX_FILE_BYTES = 1 MiB`), `blake3` incremental change detection, WAL-mode SQLite + FTS5 BM25 + `f16` vector storage, in-memory normalized cosine cache, RRF fusion (`k = 60`), and 400 ms debounced filesystem watcher (`notify`). |
-| **`ane-server`** | `lib.rs`, `batcher.rs`, `openai.rs`, `mcp.rs`, `dashboard.html` | Shared `AppState` (lock-free `ServerStats`, `RwLock`-cached `ComputePlanReport`s, live `gpu_power_watts`), TEI-style `EmbedBatcher` continuous micro-batcher (`max_batch_size = 8`, `wait_window = 1.5 ms`), `axum` HTTP server (`/`, `/dashboard`, `/health`, `/v1/models`, `/v1/catalog`, `/v1/embeddings`, `/v1/rerank`, `/v1/search`, `/v1/ane/audit`, `/v1/stats`, `/mcp`), and MCP JSON-RPC 2.0 stdio server (`ane_search`, `ane_index_path`, `ane_rerank`, `ane_status`). |
-| **`ane-cli`** | `main.rs` | `clap` CLI exposing `serve`, `mcp`, `index`, `search`, `embed`, `rerank`, `audit`, `bench`, `pull`, `doctor`, `top`, `install-mcp`, `models list`, and `models catalog`. All logs go exclusively to `stderr` so `stdout` stays clean for MCP JSON-RPC and `--json`. |
-| **`converter/`** | `convert.py`, `convert_qwen3.py`, `ane_4d_pass.py`, `bisect.py`, `publish_hf.py`, `models.yaml` | Offline `uv`/`coremltools` exporter producing multi-function FP16/W8A16 INT8 or `--compat macos14` standalone per-bucket `.mlpackage` bundles with precomputed 4D `mask_bias`, optional 4D channels-first `Conv2d` layout rewriting, 2-stage pipeline splitting, deterministic HF release tarballs, per-bucket `MLComputePlan` records, and FP32 parity checks (`ref_check.json`). *(Planned v0.4 `convert_qwen3_stateful.py` & `convert_clip.py` pending Wave 2.)* |
+| **`ane-coreml`** | `lib.rs`, `tensor.rs`, `chip.rs`, `stateful.rs`, `pipeline.rs`, `qos.rs`, `audit.rs`, `telemetry.rs`, `power.rs` | `CoreMLModel` handle pool with per-slot `MLMultiArray` + `MLDictionaryFeatureProvider` reuse, runtime `.mlpackage` → `.mlmodelc` compilation cache, `ChipProfile` (`M1–M5` auto-tuning), `CoreMLState` (`MLState`, macOS 15+) & N-D tensor builders, `CoreMLPipeline` multi-stage execution, RAII `ScopedThreadQos` (Darwin QoS save/restore + thermal state), `MLComputePlan` auditor serialized with `AUDIT_LOCK` and surgical E5RT `analytics.mil` self-healing, `ioreg` GPU utilization, and optional zero-sudo `libIOReport.dylib` GPU power sampler. |
+| **`ane-engine`** | `manifest.rs`, `hub.rs`, `embedding.rs`, `stateful_embedder.rs`, `reranker.rs`, `vision.rs` | `ModelManifest` validation (multi-function, legacy, `--compat macos14` `bucket_files`, stateful, and CLIP multimodal), zero-Python `pull_model` defaulting to GitHub Releases `models-v1` (overridable via `ANE_SIDECAR_MODEL_BASE_URL`, `--repo`, or `--url`) with `SHA256SUMS.txt` verification, HuggingFace `tokenizers` integration (strips baked-in conversion-time padding/truncation on load, uses parallel `encode_batch_fast` with reusable flat scratch buffers), bucket padding, `plan_batch_chunks` static batch packing, `AneEmbedder`, `StatefulAneEmbedder` (chunked `MLState` causal prefill), `AneReranker`, and `AneClipEngine` (`vision.rs`, pure-Rust BMP + macOS `/usr/bin/sips` preprocessing for `clip-vit-base-patch32`). |
+| **`ane-index`** | `chunker.rs`, `store.rs`, `ivf.rs`, `watcher.rs` | `.gitignore`-aware file collection (`ignore` crate), language-aware chunking (`MAX_FILE_BYTES = 1 MiB`, `balanced_820`: `600 / 820` chars), `blake3` incremental change detection, streaming bounded SQLite transactions (`64` files or `512` chunks), WAL-mode SQLite + FTS5 BM25 (`build_fts_queries` stopword filter + `AND`-first / `OR`-backfill) + `f16` vector storage, flat row-major `f32` `VectorCache` scored with Apple Accelerate `cblas_sgemv` and incremental tombstone/delta updates (`DELTA_COMPACT_THRESHOLD = 2_000`), `MmapIvfIndex` v2 (`ANEIVF01` FP16 + `db_generation` header + atomic rename + background rebuild), RRF fusion (`RRF_K = 60.0`), rerank windowing (`RERANK_MAX_CHARS = 380`) + confidence-gated RRF fusion + unified `[0, 1]` `score` normalization, and 400 ms debounced filesystem watcher (`notify`). |
+| **`ane-server`** | `lib.rs`, `batcher.rs`, `openai.rs`, `mcp.rs`, `dashboard.html` | Shared `AppState` (lock-free `ServerStats`, `RwLock`-cached `ComputePlanReport`s, 1 s background stale-while-revalidate GPU telemetry refresh), adaptive `EmbedBatcher` continuous micro-batcher (`burst_active`: `0 ms` idle, `1.5 ms` coalescing while busy, `max_batch_size = 8`, `--interactive` GPU/power/thermal rate-limiter with `ScopedThreadQos`), `axum` HTTP server (`/`, `/dashboard`, `/health`, `/v1/models`, `/v1/catalog`, `/v1/embeddings` including 8K stateful `MLState` with `Mutex` + `max_batch=8` + `256 KB`/input cap + `MAX_STATEFUL_HTTP_QUEUED=4` → `HTTP 429`, `/v1/rerank`, `/v1/search`, `/v1/ane/audit`, `/v1/stats`, opt-in `/mcp`), `--allow-root` workspace sandboxing, and MCP JSON-RPC 2.0 server exposing 5 tools (`ane_search`, `ane_index_path`, `ane_rerank`, `ane_status`, `ane_audit`). |
+| **`ane-cli`** | `main.rs` | `clap` CLI exposing `up` (one-command quickstart), `serve`, `mcp`, `index`, `search`, `embed`, `rerank`, `audit`, `bench` (`--suite h2h`), `pull`, `doctor`, `top`, `install-mcp` (`claude-code` / `cursor` / `codex` / `trae`), `embed-image`, `search-images`, `models list`, and `models catalog`. All logs go exclusively to `stderr` so `stdout` stays clean for MCP JSON-RPC and `--json`. |
+| **`converter/`** | `convert.py`, `convert_qwen3.py`, `convert_qwen3_stateful.py`, `convert_clip.py`, `ane_4d_pass.py`, `bench_4d_vs_3d.py`, `bisect.py`, `publish_hf.py`, `models.yaml` | Offline `uv`/`coremltools` exporter producing multi-function FP16/W8A16 INT8 or `--compat macos14` standalone per-bucket `.mlpackage` bundles with precomputed 4D `mask_bias`, optional 4D channels-first `Conv2d` layout rewriting (BERT/MiniLM/XLM-RoBERTa), stateful compact-mask 4-stage `MLState` Qwen3-0.6B-8K export, CLIP-ViT-B/32 dual-encoder export, 2-stage pipeline splitting, deterministic release tarballs (`SHA256SUMS.txt` + `registry.json`), per-bucket `MLComputePlan` records, and FP32 parity checks (`ref_check.json`). |
 
 ---
 
@@ -51,43 +51,45 @@ flowchart TD
 flowchart LR
     subgraph Ingress["Client Ingress"]
         HTTP["HTTP OpenAI API (axum: /v1/embeddings, /v1/rerank, /v1/search, /v1/ane/audit, /v1/stats, /v1/catalog, /health)"]
-        MCP["MCP Server (JSON-RPC 2.0 stdio & /mcp)"]
+        MCP["MCP Server (JSON-RPC 2.0 stdio; opt-in POST /mcp)"]
         DASH["Embedded Dashboard (/ and /dashboard)"]
         FS["Local Workspace + 400ms Debounced Watcher (notify + ignore)"]
     end
 
     subgraph Engine["ane-engine & ane-server: Batching & Tokenization"]
-        BATCH["EmbedBatcher (continuous micro-batching: max 8, 1.5ms window)"]
-        TOK["HuggingFace Tokenizer (tokenizers crate)"]
-        BUCK["Bucket Grouper (64 / 128 / 256 / 512 / 1024)"]
-        PLAN["Static Batch Planner (plan_batch_chunks: 1 / 8 / 16)"]
+        BATCH["EmbedBatcher (burst_active: 0ms idle / 1.5ms window, max 8)"]
+        TOK["HuggingFace Tokenizer (encode_batch_fast, baked-in pad/trunc stripped)"]
+        BUCK["Bucket Grouper (32 / 64 / 128 / 256 / 512 / 1024)"]
+        PLAN["Static Batch Planner (plan_batch_chunks: 1 / 4 / 8 / 16)"]
     end
 
     subgraph Runtime["ane-coreml: Hardware Execution"]
-        POOL["CoreMLModel Handle Pool (Mutex ModelHandle slots, try-lock round-robin)"]
+        POOL["CoreMLModel Handle Pool (per-slot MLMultiArray reuse, try-lock round-robin)"]
         ANE["Apple Neural Engine (CPUAndNeuralEngine; 0 GPU ops)"]
-        AUDIT["MLComputePlan Auditor & Telemetry (ioreg + optional libIOReport.dylib)"]
+        AUDIT["MLComputePlan Auditor (AUDIT_LOCK) & 1s Background Telemetry"]
     end
 
     subgraph Index["ane-index: Hybrid Retrieval Store"]
-        SQL["SQLite WAL (chunks, files, meta, f16 BLOB embeddings)"]
-        VCACHE["In-Memory Normalized Vector Cache (unrolled dot product -> Top 30)"]
-        FTS["SQLite FTS5 BM25 (escaped unicode61 query -> Top 30)"]
-        RRF["Reciprocal Rank Fusion (k=60 -> Top 20 candidates)"]
+        SQL["SQLite WAL (chunks, files, meta + index_generation, f16 BLOB embeddings)"]
+        VCACHE["Flat f32 VectorCache (cblas_sgemv + delta/tombstone <= 100K)"]
+        IVF["MmapIvfIndex v2 (ANEIVF01 FP16 + db_generation > 100K)"]
+        FTS["SQLite FTS5 BM25 (stopword + AND-first/OR-backfill, LIMIT-before-JOIN)"]
+        RRF["Reciprocal Rank Fusion (k=60 + confidence-gated rerank -> [0, 1])"]
     end
 
     HTTP --> BATCH --> TOK
     MCP --> TOK
     MCP --> RRF
     DASH --> AUDIT
-    FS -->|"chunk + blake3 diff"| TOK
+    FS -->|"balanced_820 chunk + blake3 diff"| TOK
 
     TOK --> BUCK --> PLAN --> POOL --> ANE
     ANE -->|"embeddings (f32 -> f16 BLOB)"| SQL
-    ANE -->|"rerank logits (Top 20)"| MCP
+    ANE -->|"rerank logits (windowed 380 chars)"| MCP
     ANE -->|"vectors / logits"| HTTP
 
     SQL --> VCACHE --> RRF
+    SQL --> IVF --> RRF
     SQL --> FTS --> RRF
     RRF -->|"optional cross-encoder rerank"| PLAN
 ```
@@ -95,20 +97,22 @@ flowchart LR
 ### Hybrid Retrieval Pipeline Details (`IndexStore::search`)
 
 1. **Query Embedding:** `AneEmbedder::embed_query` prepends `manifest.query_prefix` (if configured, e.g., BGE or Qwen3 instruction prefix) and computes a unit-L2-normalized query vector on ANE.
-2. **Vector Scan (Top 30):** `IndexStore` acquires `conn`, then `vector_cache`, lazily loading `f16` (or legacy `f32`) BLOBs from SQLite into an in-memory `Vec<(i64, Vec<f32>)>` sorted by `chunk_id` with unit-normalized vectors. Scoring uses `dot_product_unrolled` and `select_nth_unstable_by` to retain the top 30 hits.
-3. **Keyword BM25 (Top 30):** `build_fts_query` safely escapes the query for SQLite FTS5 (`unicode61` tokenizer), runs `bm25(chunks_fts)`, negates the score so higher is better, and takes the top 30 keyword matches. Cosine scores for any BM25 hit outside the top-30 vector pool are backfilled via `binary_search_by_key` on the sorted cache.
-4. **RRF Fusion (Top 20):** Merges both ranked lists with Reciprocal Rank Fusion (`RRF_K = 60.0`), producing a candidate pool of `max(20, top_k)` snippets.
-5. **Cross-Encoder Reranking (Optional):** When `use_rerank` is true and a reranker is loaded, those top candidates are scored as `(query, snippet)` pairs by `AneReranker` on ANE and sorted by raw relevance logit.
+2. **Vector Scan (Top 30):**
+   - For corpora up to `DEFAULT_IVF_THRESHOLD = 100_000` chunks (overridable via `ANE_SIDECAR_IVF_THRESHOLD`), `IndexStore` uses the contiguous row-major `f32` `VectorCache` scored with Apple Accelerate `cblas_sgemv` (AMX/NEON) plus any uncompacted delta entries (skipping tombstoned `deleted` IDs), selecting `VECTOR_TOP_K = 30` with zero `O(N)` allocations.
+   - Above `100_000` chunks, queries use `MmapIvfIndex` v2 (`DEFAULT_IVF_NPROBE = 32`, overridable via `ANE_SIDECAR_IVF_NPROBE`), falling back to a bounded `4,096`-row streaming exact scan only if no `.ivf` file exists yet. Stale `.ivf` snapshots (where header `db_generation != index_generation`) are still served immediately while skipping deleted rows on metadata hydration, and trigger a single background rebuild thread (`ivf_rebuilding: Arc<AtomicBool>`).
+3. **Keyword BM25 (Top 30, outside vector/IVF locks):** `vector_cache` and `ivf_index` guards are released before running FTS5. `build_fts_queries` filters English/code stopwords and 1-char non-CJK tokens, ranks the top `MAX_FTS_TERMS = 8` identifiers, and executes an `AND` query on the top `MAX_FTS_AND_TERMS = 3` terms first, backfilling with `OR` only if fewer than `BM25_TOP_K = 30` rows matched. SQLite applies `LIMIT` inside a subquery before joining `chunks`. Cosine scores for BM25 hits outside the top-30 vector pool are backfilled from cache or SQLite.
+4. **RRF Fusion (Top 20):** Merges both ranked lists with Reciprocal Rank Fusion (`RRF_K = 60.0`), producing a candidate pool of `max(RRF_CANDIDATE_POOL, top_k)` (`RRF_CANDIDATE_POOL = 20`, capped at `MAX_RERANK_CANDIDATES = 32` when reranking).
+5. **Cross-Encoder Reranking (Optional):** When `use_rerank` is true and a reranker is loaded, each candidate snippet is windowed to `RERANK_MAX_CHARS = 380` (with `RERANK_HEADER_MAX_CHARS = 80` header budget), scored in parallel batches on ANE, and combined via confidence-gated RRF fusion (`RERANK_BASE_WEIGHT = 0.35`, gated on `max_logit` and `logit_spread`) so noisy negative logits do not degrade code search. Final `score` is always normalized to `[0, 1]` while preserving raw `rrf_score` and `rerank_score`.
 
 ---
 
-## 3. Honest Side-by-Side Comparison
+## 3. Side-by-Side Comparison
 
-Comparison against notable Apple Silicon / local embedding and inference projects, focusing on architecture and verified feature scope rather than cherry-picked claims:
+Comparison against notable Apple Silicon / local embedding and inference projects, focusing on architecture and verified feature scope:
 
 | Project | Runtime Stack | Xcode Required? | CoreML / ANE Audit? | Reranker? | Hybrid Search + MCP? | Continuous Batching? | Long Context | Multimodal | Live Power Telemetry |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`ane-sidecar`** *(this project)* | Pure Rust (`objc2-core-ml`, single binary) | **No** *(runtime `MLModel` compile)* | **Yes** (`MLComputePlan` CLI + `/v1/ane/audit` + Dashboard) | **Yes** (cross-encoder on ANE) | **Yes** (SQLite FTS5 + `f16` cosine + RRF + MCP stdio/`/mcp`) | **Yes** (`EmbedBatcher`, `batcher.rs`, v0.4*) | `1024`-tok verified (`Qwen3-0.6B-INT8`); `MLState` chunked prefill (v0.4*) | `CLIP-ViT-B/32` (v0.4*, pending Wave 2) | **Yes** (optional zero-sudo `libIOReport.dylib` + `ioreg`) |
+| **`ane-sidecar`** *(this project)* | Pure Rust (`objc2-core-ml`, single binary) | **No** *(runtime `MLModel` compile)* | **Yes** (`MLComputePlan` CLI + `/v1/ane/audit` + Dashboard) | **Yes** (cross-encoder on ANE) | **Yes** (SQLite FTS5 + `f16` Accelerate / `IVF-Flat + mmap` v2 + RRF + MCP stdio / opt-in HTTP `/mcp`) | **Yes** (`EmbedBatcher` with `burst_active`; verified `2,237.7 req/s` at `c=16`, `concurrency_m4.json`) | `1024`-tok INT8 (`Qwen3-0.6B-INT8`, `99.65%` ANE) & 4-stage `MLState` 8K FP16 (`qwen3-embedding-0.6b-8k-fp16`, `cos=0.9994-0.9997`, `0` GPU; 32K unshipped due to M4 sink collapse) | **Yes** (`CLIP-ViT-B/32` via `convert_clip.py` + `vision.rs` + `embed-image`/`search-images`; M4 vision `315/315` `100%` ANE `11.75 ms`, text `314/330` `95.15%` ANE `2.96 ms`, `0` GPU) | **Yes** (optional zero-sudo `libIOReport.dylib` + `ioreg`) |
 | **`ANERun`** (`junmo-kim/ANERun`) | Swift single binary (CoreML) | No (runtime CoreML compile) | Self-test / manifest verification | Decision models (GLiDE / Elephant); not dedicated cross-encoder RAG server | No (CLI, HTTP API, playground) | Not documented | Model-dependent fixed CoreML buckets | Model-dependent | Not documented |
 | **`eeANE`** | Python package (CoreML) | No (Python + `coremltools`) | Not built-in daemon audit | Yes (embeddings + reranking) | No (library / server focus) | Not documented | Fixed CoreML sequence lengths | Not primary focus | No |
 | **`embeddinggemma-ane`** (`Anemll/anemll-embeddings`, `erjigit17/embeddinggemma-300m-ane-coreml`) | CoreML packages + Python/Swift scripts | No (runtime compile) | `MLComputePlan` reported on model cards | No (embedding models) | No | No | Fixed sequence lengths (e.g., `128`) | Yes on `embeddinggemma-2-ane` (text/image/audio) | No |
@@ -118,9 +122,7 @@ Comparison against notable Apple Silicon / local embedding and inference project
 | **`Ollama / llama.cpp`** | C++ / Metal GPU (GGUF) | No | N/A (Metal GPU / CPU, not ANE) | Partial / model-dependent (`/v1/embeddings` primary) | No (external RAG stack needed) | Server slot batching (llama.cpp) | Yes (long GPU KV-cache) | Yes (vision GGUFs) | No |
 | **`FastEmbed`** (`qdrant/fastembed`) | Python (ONNX Runtime, CPU/CoreML EP) | No | No (`MLComputePlan` not exposed) | Yes (cross-encoder ONNX models) | No (library; pairs with Qdrant) | Batch API (static per call) | Model-dependent ONNX | Yes (CLIP/sparse/image) | No |
 
-\* *v0.4 components: `EmbedBatcher` (`batcher.rs`), `CoreMLState` (`stateful.rs`), `StatefulAneEmbedder` (`stateful_embedder.rs`), `CoreMLPipeline` (`pipeline.rs`), `bisect.py`, and `ane_4d_pass.py` exist in-tree; final end-to-end Wave 2 benchmarks and `convert_qwen3_stateful.py` / `convert_clip.py` / `vision.rs` verification numbers are pending and intentionally not fabricated here.*
-
-**Takeaway:** Individual CoreML/ANE principles used here (static shapes, 4D channels-first, CPU embedding lookup) are well-established prior art (see [`docs/ANE_ENGINEERING_NOTES.md`](ANE_ENGINEERING_NOTES.md)). `ane-sidecar` differentiates on **integration and operational ergonomics**: a single zero-Python, zero-Xcode Rust binary combining embedding + cross-encoder reranking + SQLite FTS5/RRF hybrid search + MCP + live dashboard + `MLComputePlan` auditing + optional `libIOReport` energy telemetry, alongside continuous micro-batching, `bisect.py` pipeline splitting, and `MLState` chunked long-context execution.
+**Takeaway:** Individual CoreML/ANE techniques used here (static shapes, 4D channels-first, CPU embedding lookup) are well-established prior art (see [`docs/ANE_ENGINEERING_NOTES.md`](ANE_ENGINEERING_NOTES.md)). `ane-sidecar` differentiates on **integration and operational ergonomics**: a single zero-Python, zero-Xcode Rust binary combining embedding, cross-encoder reranking, SQLite FTS5 + Accelerate/`IVF-Flat` v2 hybrid search, MCP, live dashboard, `MLComputePlan` auditing, `libIOReport` energy telemetry, adaptive continuous micro-batching, `CLIP-ViT-B/32` multimodal inference, and 8K `MLState` chunked long-context execution. *(Note: `converter/bisect.py` and `CoreMLPipeline` are in-tree; 4-stage `CoreMLPipeline` is verified in `qwen3-embedding-0.6b-8k-fp16`, while standalone 2-stage BERT/MiniLM bisection remains optional/experimental.)*
 
 ---
 
@@ -129,7 +131,7 @@ Comparison against notable Apple Silicon / local embedding and inference project
 `ane-sidecar` does **not** require Xcode or `xcrun coremlcompiler`. On first load of any `.mlpackage` or `.mlmodel`, `ane_coreml::ensure_compiled_model` compiles directly via Apple's public `CoreML.framework` API:
 
 ```text
-~/.ane-sidecar/models/bge-small-en-v1.5/model.mlpackage
+~/.ane-sidecar/models/bge-small-en-v1.5-ane4d/model.mlpackage
         │
         ▼  blake3(canonical_source_path)[..16]
 ~/.ane-sidecar/cache/model-<16-hex-chars>.mlmodelc
@@ -145,15 +147,16 @@ Design properties in `crates/ane-coreml/src/lib.rs`:
 
 ---
 
-## 5. Static Batch Planner, Continuous Micro-Batching & Multi-Stage Pipelines
+## 5. Chunking, Static Batch Planner, Continuous Micro-Batching & Pipelines
 
 ### Chunking (`crates/ane-index/src/chunker.rs`)
 - Respects `.gitignore` rules via the `ignore` crate and skips files larger than `MAX_FILE_BYTES` (`1 MiB`) or containing binary bytes.
-- Language-aware boundary detection targets `CHUNK_SOFT_MIN_CHARS = 900` to `CHUNK_MAX_CHARS = 1_400` characters (fallback minimum `450`), with `15%` line overlap capped at `260` characters.
-- During `index_workspace`, chunks are accumulated into `MEGA_BATCH_SIZE = 128` arrays before invoking `AneEmbedder::embed_batch` to amortize tokenization, grouping, and ANE dispatch overhead.
+- Tuned via the 3-tier A/B in `bench/results/chunker_ab_m4.json`, default `balanced_820` targets `CHUNK_SOFT_MIN_CHARS = 600` to `CHUNK_MAX_CHARS = 820` characters (`CHUNK_FALLBACK_MIN_CHARS = 300`), with `CHUNK_OVERLAP_RATIO = 0.15` line overlap capped at `CHUNK_OVERLAP_MAX_CHARS = 150`. Override at runtime with `ANE_SIDECAR_CHUNK_MAX_CHARS` and `ANE_SIDECAR_CHUNK_SOFT_MIN_CHARS`.
+- About `80.8%` of real code chunks fit inside `s=256` (vs `15.7%` at the older `900/1400` defaults), cutting full-repo indexing from `25.57 s` to `15.32 s` (`1.67×` faster) while raising Track C `nDCG@10` from `0.8718` to `0.8818`.
+- During `index_workspace`, chunks are accumulated into `MEGA_BATCH_SIZE = 128` batches for `AneEmbedder::embed_batch`, and SQLite transactions commit every `INDEX_COMMIT_MAX_FILES = 64` files or `INDEX_COMMIT_MAX_CHUNKS = 512` chunks (releasing in-memory buffers between commits and resuming cleanly via `blake3` hashes).
 
 ### Static Batch Packing (`crates/ane-engine/src/manifest.rs`)
-`embed_batch` groups tokenized inputs by padded sequence bucket (`64`, `128`, `256`, `512`, `1024`) so short snippets never pay quadratic `O(S²)` attention cost for a single long chunk. Within each bucket, `plan_batch_chunks` greedily selects the largest available static batch function satisfying utilization thresholds:
+`embed_batch` groups tokenized inputs by padded sequence bucket (`32`, `64`, `128`, `256`, `512`, `1024`) so short snippets never pay quadratic `O(S²)` attention cost for a single long chunk. Within each bucket, `plan_batch_chunks` greedily selects the largest available static batch function satisfying utilization thresholds:
 
 | Batch Size `b` | Threshold to Select `b` | Example (`avail = [1, 8, 16]`) |
 | :---: | :--- | :--- |
@@ -164,15 +167,16 @@ Design properties in `crates/ane-coreml/src/lib.rs`:
 
 Every output vector is mapped back to its original `orig_idx` so caller ordering is always preserved.
 
-### TEI-Style Continuous Micro-Batcher (`crates/ane-server/src/batcher.rs`)
+### Adaptive TEI-Style Continuous Micro-Batcher (`crates/ane-server/src/batcher.rs`)
 `EmbedBatcher` coalesces concurrent single-string and multi-string `POST /v1/embeddings` requests into static ANE batches:
 - **Queue capacity:** `DEFAULT_QUEUE_CAPACITY = 1024`.
 - **Max coalesced batch:** `DEFAULT_MAX_BATCH_SIZE = 8` (matches compiled `b=8` ANE functions).
-- **Wait window:** `DEFAULT_WAIT_WINDOW = 1.5 ms` (`ANE_SIDECAR_BATCH_WAIT_MS` override). Dispatches immediately when a full batch arrives and pipelines across the multi-handle CoreML pool.
+- **Adaptive `burst_active` window:** Dispatches immediately (`0 ms` wait) when idle; keeps `DEFAULT_WAIT_WINDOW = 1.5 ms` (`ANE_SIDECAR_BATCH_WAIT_MS` override) while `in_flight > 0` or a multi-item batch ran within `BURST_QUIET_RESET = 50 ms`. Dispatches immediately when a full batch arrives.
+- **`--interactive` GPU/thermal rate-limiter (`ANE_SIDECAR_INTERACTIVE`, `ANE_SIDECAR_QOS`):** Applies `QOS_CLASS_UTILITY` per batch via RAII `ScopedThreadQos` (restoring the Tokio blocking thread's original QoS on drop) and caps background throughput to `batch=1` with `5 ms` pacing (~`166 emb/s`) when GPU utilization `>= 45%`, GPU power `>= 3.0 W`, or `thermal >= Fair`.
 
 ### Stateful Long-Context & Multi-Stage Pipelines (`ane-coreml` / `ane-engine`)
-- **`CoreMLState` (`stateful.rs`) & `StatefulAneEmbedder` (`stateful_embedder.rs`):** Uses public macOS 15+ `MLState` KV-cache buffers to stream causal embeddings in fixed chunks (`DEFAULT_STATEFUL_CHUNK_SIZE = 512`, `DEFAULT_STATEFUL_MAX_SEQ_LEN = 32_768`) while keeping per-step compute fixed.
-- **`CoreMLPipeline` (`pipeline.rs`) & `converter/bisect.py`:** Runs sequential bisected `.mlpackage` stages (`stage_0.mlpackage` → `stage_1.mlpackage`), handing stage `0`'s output `MLMultiArray` directly to stage `1` without host `Vec<f32>` round-trips.
+- **`CoreMLState` (`stateful.rs`), `StatefulAneEmbedder` (`stateful_embedder.rs`), & `converter/convert_qwen3_stateful.py`:** Uses public macOS 15+ `MLState` KV-cache buffers with compact attention masks (`valid_key_mask` + `intra_causal_mask`, cutting mask memory from `64 MiB` → `576 KB`, `113.8×`) to stream causal embeddings in fixed chunks (`DEFAULT_STATEFUL_CHUNK_SIZE = 512`). The 4-stage FP16 `qwen3-embedding-0.6b-8k-fp16` build is verified on M4 (`2048 tok` `cos=0.999723`, `4096 tok` `cos=0.999402`, `0` GPU ops, `79.94%` ops / `86.91%` cost) and served on `POST /v1/embeddings` (`Mutex`, `max_batch=8`, `256 KB`/input cap, `MAX_STATEFUL_HTTP_QUEUED=4` → `HTTP 429`). At 32K (`M/B=8` KV blocks), `stage_0` hits an Apple M4 `CPU_AND_NE` attention-sink collapse in both FP16 and INT8, so no 32K artifact is shipped.
+- **`CoreMLPipeline` (`pipeline.rs`) & `converter/bisect.py`:** Runs sequential `.mlpackage` stages (`stage_0.mlpackage` → `stage_1.mlpackage` → ...), handing each stage's output `MLMultiArray` directly to the next stage without host `Vec<f32>` round-trips. Verified on 4-stage `qwen3-embedding-0.6b-8k-fp16`; standalone 2-stage BERT/MiniLM bisection remains optional/experimental.
 
 ---
 
@@ -180,35 +184,44 @@ Every output vector is mapped back to its original `orig_idx` so caller ordering
 
 Apple's `MLModel` instances are not safe for concurrent `predictionFromFeatures:error:` calls on the same object, `MLState` requires exclusive mutation, and SQLite connections require serialized mutation. `ane-sidecar` enforces strict, deadlock-free invariants across all threads:
 
-### CoreML Handle Pool (`crates/ane-coreml/src/lib.rs`)
+### CoreML Handle Pool & Reusable Buffers (`crates/ane-coreml/src/lib.rs`, `tensor.rs`, `audit.rs`, `qos.rs`)
 - Each `(batch_size, seq_len)` entry point in `CoreMLModel` owns a pool of independent handles:
   ```rust
   pool: Vec<Mutex<ModelHandle>>,
   next_slot: AtomicUsize,
   ```
+- Each slot reuses pre-allocated `MLMultiArray` inputs and `MLDictionaryFeatureProvider` wrappers across calls, avoiding per-inference tensor allocations.
 - Pool size auto-tunes via `ChipProfile` (`Base = 2`, `Pro = 3`, `Max / Ultra = 4`), overridable via `ANE_SIDECAR_CONCURRENCY` (clamped to `1..=8`).
 - `acquire_slot()` advances `next_slot` with `Ordering::Relaxed`, computes `start = idx % len`, and probes every slot with `try_lock()` round-robin. Only if **every** handle is busy does it block on `pool[start].lock()`.
 - `CoreMLModel::predict_with_state` enforces exclusive access to `MLState` at compile time via `&mut CoreMLState`.
 - When `plans.len() > 1 && pool_size > 1`, `AneEmbedder::embed_batch` spawns `pool_size.min(plans.len())` scoped worker threads (`std::thread::scope`) pulling chunk indices via an `AtomicUsize`, driving multiple ANE handles concurrently without heap-allocating tasks.
-- Every prediction runs inside an Objective-C `autoreleasepool` so temporary `MLDictionaryFeatureProvider` and `NSArray` allocations are reclaimed immediately rather than accumulating on worker threads.
+- Every prediction runs inside an Objective-C `autoreleasepool` so temporary allocations are reclaimed immediately.
+- `audit.rs` serializes `MLComputePlan` audits behind `AUDIT_LOCK` and surgically prunes only poisoned `H16G.bundle/` audit bundles (missing or 0-byte `analytics.mil`) on retry, never touching healthy inference caches.
+- `ScopedThreadQos` (`qos.rs`) saves the thread's original `(qos_class, relative_priority)` via `pthread_get_qos_class_np` and restores it on `Drop` so Tokio blocking-pool threads are never permanently downgraded.
 
-### IndexStore Lock Ordering (`crates/ane-index/src/store.rs`)
+### IndexStore Lock Ordering & Non-Blocking Updates (`crates/ane-index/src/store.rs`, `ivf.rs`)
 ```text
 STRICT LOCK ORDER:   conn (Mutex<Connection>)  ──►  vector_cache (Mutex<Option<CachedVectors>>)
+                                               └──►  ivf_index (Mutex<Option<MmapIvfIndex>>)
 ```
-- Whenever both mutexes are held simultaneously (e.g., lazy cache load or top-K vector search + FTS5 BM25 backfill inside `retrieve_candidates`), `conn` is **always** acquired before `vector_cache`.
-- Write operations (`upsert_file_chunks`, `remove_file`, `index_workspace`) commit their SQLite transaction while holding `conn`, then call `invalidate_vector_cache()` (setting the cache to `None`) so subsequent reads rebuild strictly from committed state.
+- Whenever multiple mutexes are held simultaneously, `conn` is **always** acquired before `vector_cache` and `ivf_index`.
+- FTS5 BM25 queries execute **after** releasing `vector_cache` and `ivf_index` locks so concurrent vector/IVF searches are not serialized behind SQLite FTS5 scans.
+- Write operations (`upsert_file_chunks`, `remove_file`, `index_workspace`) commit their SQLite transaction while holding `conn` and bump `meta.index_generation` atomically in the same transaction:
+  - `vector_cache` is updated **incrementally** via `deleted: HashSet<i64>` tombstones and `delta_ids`/`delta_vectors` buffers (compacting only when `deleted.len() + delta_ids.len() >= DELTA_COMPACT_THRESHOLD` = `2_000`) instead of discarding and reloading SQLite.
+  - Existing `.ivf` files are **never** deleted on write, and `search()` **never** rebuilds IVF synchronously. If header `db_generation != index_generation`, `search()` serves the active mmap handle while skipping deleted IDs on metadata hydration (zero ghost hits) and spawns at most one background rebuild thread guarded by `ivf_rebuilding: Arc<AtomicBool>`.
 - SQLite is configured with `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = NORMAL`, `PRAGMA busy_timeout = 5000`, and `PRAGMA foreign_keys = ON`.
 
 ### Server State (`crates/ane-server/src/lib.rs`)
-- Telemetry counters (`requests_served`, `embed_requests`, `rerank_requests`, `total_tokens_embedded`, `total_tokens_reranked`, `total_latency_us`) use `AtomicU64` with `Ordering::Relaxed` — zero mutex contention on the hot path.
+- Telemetry counters (`requests_served`, `embed_requests`, `rerank_requests`, `total_tokens_embedded`, `total_tokens_reranked`, `total_latency_us`, plus kernel dispatch histograms exposed via `embed_kernel_dispatches` in `/v1/stats`) use lock-free atomics / low-contention tracking on the hot path.
+- GPU utilization and `IOReport` power telemetry refresh in the background every `1 s` (stale-while-revalidate), so `/health` and `/v1/stats` never block on TTL expiry.
 - `MLComputePlan` audit reports are computed on demand via `tokio::task::spawn_blocking` and cached behind `tokio::sync::RwLock<Option<ComputePlanReport>>`.
 - Blocking CoreML inference and SQLite operations always run off the async runtime or inside `spawn_blocking` handlers; the filesystem watcher coalesces bursts with a `400 ms` debounce window.
 
 ---
 
-## 7. Storage Format (`f16` Embeddings + Legacy Compatibility)
+## 7. Storage Format (`f16` Embeddings + `IVF-Flat + mmap` v2)
 
+### SQLite Blob Encoding
 Embeddings stored in `chunks.embedding` are encoded as little-endian IEEE 754 `f16` (`2 bytes/dim`) via `half::f16`, cutting database size and disk I/O in **half** relative to `f32` (`4 bytes/dim`):
 
 - **Example (`dim = 384`):** `768 bytes/chunk` (`f16`) vs `1,536 bytes/chunk` (`f32`).
@@ -217,13 +230,21 @@ Embeddings stored in `chunks.embedding` are encoded as little-endian IEEE 754 `f
 - **Backward Compatibility:** `decode_embedding` inspects blob byte length against `expected_dim` and transparently decodes legacy `f32` rows (`len == dim * 4`) alongside new `f16` rows (`len == dim * 2`) in the same database.
 - **Dimension Safety:** `index_workspace` records `embedding_dim` and `model_name` in the `meta` table; if you switch to a model with a different dimension, all files are automatically re-indexed cleanly.
 
+### `IVF-Flat + mmap` v2 Sidecar (`crates/ane-index/src/ivf.rs`)
+For corpora exceeding `DEFAULT_IVF_THRESHOLD = 100_000` chunks, `MmapIvfIndex` stores a pure-Rust zero-dependency on-disk index alongside the SQLite DB:
+- **Header (`ANEIVF01`, `FORMAT_VERSION = 2`, `HEADER_SIZE = 128` bytes):** Stores dimensions, vector count, list count, section offsets, and `db_generation: u64` (bytes `[64..72]`).
+- **64-byte Aligned Sections:** `f32` centroids, `u64` list offsets, `i64` chunk IDs, and IEEE 754 `f16` vectors mapped directly via `mmap`.
+- **Crash-Safe Atomic Replacement:** Background rebuilds write to a unique sibling temp file (`*.ivf.tmp.*`), call `sync_all()`, and swap into place with `fs::rename()`.
+
 ---
 
 ## 8. Security & Privacy Posture
 
-- **Offline-First Runtime:** Inference, tokenization, indexing, and hybrid search perform zero outbound network calls. Once `.mlpackage` artifacts exist locally in `~/.ane-sidecar/models`, the runtime operates completely air-gapped. Outbound HTTPS happens only on explicit `ane-sidecar pull` (supports `--sha256` verification) or offline converter runs.
+- **Offline-First Runtime:** Inference, tokenization, indexing, and hybrid search perform zero outbound network calls. Once `.mlpackage` artifacts exist locally in `~/.ane-sidecar/models`, the runtime operates completely air-gapped. Outbound HTTPS happens only on explicit `ane-sidecar pull` / `ane-sidecar up` (when a starter model is missing) or offline converter runs.
+- **Bundle Integrity Verification:** `ane-sidecar pull` fetches and verifies `SHA256SUMS.txt` automatically from GitHub Releases `models-v1` (or `ANE_SIDECAR_MODEL_BASE_URL` / `--repo`). Custom `--url` downloads without `--sha256 <hex>` are rejected unless `--allow-unverified` is explicitly passed. Archive listings reject path traversal, absolute paths, symlinks, hardlinks, devices, and FIFOs before extraction.
 - **Zero Python Runtime:** Eliminates Python interpreter supply-chain risk, GIL contention, and virtual-environment fragility in production. Only `converter/` scripts run Python, strictly offline.
-- **Loopback by Default:** `ane-sidecar serve` binds to `127.0.0.1:8765` (explicit `--host` required to expose externally).
+- **Loopback, CORS & `Host` Protection:** `ane-sidecar serve` binds to `127.0.0.1:8765` by default and validates localhost `Host` / `Origin` headers to defend against DNS rebinding.
+- **Workspace Sandboxing & Opt-In HTTP MCP:** `--allow-root <dir>` restricts `/v1/search` and MCP file/index access to approved directories. Stdio MCP (`ane-sidecar mcp`) is always enabled; HTTP `POST /mcp` is **disabled by default** and requires `--enable-http-mcp --auth-token <token>` (verified with constant-time comparison).
 - **MCP Stdio Hygiene:** `init_tracing()` routes all logs strictly to `stderr`; `stdout` emits only single-line JSON-RPC 2.0 responses so protocol framing cannot be corrupted.
-- **Safe Query & File Boundaries:** FTS5 queries pass through `build_fts_query` escaping; malformed queries gracefully fall back to vector search. Workspace indexing respects `.gitignore`, skips binary payloads and files exceeding `1 MiB`, and never executes indexed content.
-- **API Honesty & Zero `sudo`:** **100% Public CoreML APIs (`MLModel`, `MLState`, `MLComputePlan`) for all inference & auditing; optional zero-sudo `libIOReport.dylib` for GPU Watt energy telemetry (graceful fallback if unavailable; `libIOReport` is a macOS system library, not a formal App Store public API).** GPU utilization uses `ioreg -r -c IOAccelerator -d 1`.
+- **Safe Query & File Boundaries:** FTS5 queries pass through `build_fts_queries` escaping; malformed queries gracefully fall back to vector search. Workspace indexing respects `.gitignore`, skips binary payloads and files exceeding `1 MiB`, and never executes indexed content.
+- **API Honesty & Zero `sudo`:** 100% public CoreML APIs (`MLModel`, `MLState`, `MLComputePlan`) for all inference and auditing; optional zero-sudo `libIOReport.dylib` for GPU Watt energy telemetry (graceful fallback if unavailable; disable via `--no-default-features`). GPU utilization uses `ioreg -r -c IOAccelerator -d 1`.
