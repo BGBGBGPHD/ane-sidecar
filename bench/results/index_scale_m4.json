@@ -1,0 +1,53 @@
+{
+  "benchmark": "IndexStore::search_with_vector (synthetic hybrid vector + FTS5 BM25 + RRF)",
+  "storage_format": "SQLite f16 BLOB (WAL, synchronous=NORMAL)",
+  "cache_format": "contiguous row-major f32 matrix (Apple Accelerate cblas_sgemv AMX/NEON)",
+  "dim": 384,
+  "queries_per_level": 20,
+  "command": "cargo run --release -p ane-index --example bench_index_scale -- --out bench/results/index_scale_m4.json",
+  "timestamp_unix": 1798178583,
+  "results": [
+    {
+      "chunks": 10000,
+      "dim": 384,
+      "db_size_mb": 15.24,
+      "f32_cache_mb": 14.65,
+      "insert_ms": 131.9,
+      "cold_first_query_ms": 12.4,
+      "warm_avg_ms": 0.87,
+      "warm_p50_ms": 0.73,
+      "warm_p95_ms": 1.71,
+      "vector_only_p50_ms": 0.27,
+      "vector_only_p95_ms": 0.45,
+      "queries": 20
+    },
+    {
+      "chunks": 50000,
+      "dim": 384,
+      "db_size_mb": 64.37,
+      "f32_cache_mb": 73.24,
+      "insert_ms": 538.9,
+      "cold_first_query_ms": 56.55,
+      "warm_avg_ms": 4.08,
+      "warm_p50_ms": 3.28,
+      "warm_p95_ms": 5.66,
+      "vector_only_p50_ms": 1.7,
+      "vector_only_p95_ms": 3.48,
+      "queries": 20
+    },
+    {
+      "chunks": 100000,
+      "dim": 384,
+      "db_size_mb": 127.48,
+      "f32_cache_mb": 146.48,
+      "insert_ms": 1162.3,
+      "cold_first_query_ms": 129.79,
+      "warm_avg_ms": 6.39,
+      "warm_p50_ms": 6.25,
+      "warm_p95_ms": 6.67,
+      "vector_only_p50_ms": 2.99,
+      "vector_only_p95_ms": 3.38,
+      "queries": 20
+    }
+  ]
+}

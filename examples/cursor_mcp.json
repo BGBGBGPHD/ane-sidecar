@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "ane-sidecar": {
+      "command": "ane-sidecar",
+      "args": [
+        "mcp",
+        "--workspace",
+        "${workspaceFolder}",
+        "--embed-model",
+        "bge-small-en-v1.5",
+        "--rerank-model",
+        "ms-marco-minilm-l6",
+        "--compute",
+        "ane"
+      ]
+    }
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "machine": "Apple M4 (16 GB)",
+  "model": "bge-small-en-v1.5-int8",
+  "endpoint": "POST /v1/embeddings",
+  "client": "Rust HTTP/1.1 keep-alive (TCP_NODELAY)",
+  "source_test": "crates/ane-server/tests/concurrency_bench.rs",
+  "adaptive_wait_window": true,
+  "adaptive_mode": "burst_active (0ms idle, 1.5ms coalescing while in_flight>0 or last_batch>1 within 50ms)",
+  "default_wait_window_ms": 1.5,
+  "max_batch_size": 8,
+  "total_requests_per_level": 128,
+  "timestamp": "2026-12-24T03:10:07Z",
+  "results": [
+    {
+      "concurrency": 1,
+      "total_requests": 128,
+      "req_per_sec": 839.5,
+      "p50_ms": 0.65,
+      "p95_ms": 3.46,
+      "batches_executed": 128,
+      "avg_batch_size": 1.0
+    },
+    {
+      "concurrency": 8,
+      "total_requests": 128,
+      "req_per_sec": 1726.4,
+      "p50_ms": 4.29,
+      "p95_ms": 7.2,
+      "batches_executed": 16,
+      "avg_batch_size": 8.0
+    },
+    {
+      "concurrency": 16,
+      "total_requests": 128,
+      "req_per_sec": 2237.7,
+      "p50_ms": 6.96,
+      "p95_ms": 7.55,
+      "batches_executed": 16,
+      "avg_batch_size": 8.0
+    },
+    {
+      "concurrency": 32,
+      "total_requests": 128,
+      "req_per_sec": 2205.3,
+      "p50_ms": 13.89,
+      "p95_ms": 14.98,
+      "batches_executed": 16,
+      "avg_batch_size": 8.0
+    }
+  ]
+}

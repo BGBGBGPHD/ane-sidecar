@@ -1,0 +1,17 @@
+[project]
+name = "ane-sidecar-converter"
+version = "0.1.0"
+description = "Offline CoreML (ANE) converter for embedding and reranker models"
+requires-python = ">=3.11"
+dependencies = [
+    "coremltools>=8.0",
+    "torch>=2.2,<2.8",
+    "transformers>=4.40",
+    "numpy>=1.26",
+    "pyyaml>=6.0",
+    "huggingface_hub>=0.23",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

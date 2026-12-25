@@ -1,0 +1,53 @@
+{
+  "benchmark": "MmapIvfIndex (pure-Rust IVF-Flat + mmap + Accelerate vImage/cblas_sgemv)",
+  "distribution": "synthetic 512-topic clustered 384-d unit vectors (spread=0.06)",
+  "num_vectors": 1000000,
+  "dim": 384,
+  "num_topics": 512,
+  "spread": 0.06,
+  "num_lists": 1024,
+  "queries": 50,
+  "build_ms": 4451.8,
+  "file_size_mb": 741.56,
+  "exact_baseline_p50_ms": 48.01,
+  "results": [
+    {
+      "nprobe": 16,
+      "avg_ms": 0.72,
+      "p50_ms": 0.73,
+      "p95_ms": 0.96,
+      "p99_ms": 1.13,
+      "recall_at_10": 1.0,
+      "meets_gate": true
+    },
+    {
+      "nprobe": 24,
+      "avg_ms": 0.78,
+      "p50_ms": 0.77,
+      "p95_ms": 0.97,
+      "p99_ms": 1.02,
+      "recall_at_10": 1.0,
+      "meets_gate": true
+    },
+    {
+      "nprobe": 32,
+      "avg_ms": 1.01,
+      "p50_ms": 1.02,
+      "p95_ms": 1.23,
+      "p99_ms": 1.33,
+      "recall_at_10": 1.0,
+      "meets_gate": true
+    },
+    {
+      "nprobe": 48,
+      "avg_ms": 1.5,
+      "p50_ms": 1.48,
+      "p95_ms": 1.73,
+      "p99_ms": 1.88,
+      "recall_at_10": 1.0,
+      "meets_gate": true
+    }
+  ],
+  "gate_passed": true,
+  "timestamp_unix": 1798159518
+}

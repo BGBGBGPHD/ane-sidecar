@@ -1,0 +1,694 @@
+{
+  "model": "BAAI/bge-small-en-v1.5",
+  "hardware": "Apple M4",
+  "layout_4d": "ane_4d_conv2d_bkhq",
+  "gelu_mode_4d": "exact",
+  "compute_units": "CPU_AND_NE",
+  "compute_precision": "FLOAT16",
+  "minimum_deployment_target": "macOS15",
+  "export_time_s": 1133.83,
+  "disk_size_mb_3d": 67.92,
+  "disk_size_mb_4d": 67.97,
+  "wins_4d": 6,
+  "total_shapes": 7,
+  "min_cosine_sim_3d": 0.999982,
+  "min_cosine_sim_4d": 0.999983,
+  "promoted": true,
+  "promoted_dir": "~/.ane-sidecar/models/bge-small-en-v1.5-ane4d",
+  "pytorch_fp32_parity": {
+    "bkhq_gelu-exact": {
+      "max_hidden_abs_diff": 0.0003390312194824219,
+      "max_emb_abs_diff": 1.6391277313232422e-07,
+      "min_cosine_sim": 1.0
+    },
+    "bhst_gelu-exact": {
+      "max_hidden_abs_diff": 0.00038433074951171875,
+      "max_emb_abs_diff": 1.4901161193847656e-07,
+      "min_cosine_sim": 1.0
+    }
+  },
+  "b1_s128_ablations": {
+    "bkhq_gelu_tanh": {
+      "attn_layout": "bkhq",
+      "gelu_approx": "tanh",
+      "mil_gelu_mode": "TANH_APPROXIMATION",
+      "median_ms": 1.304,
+      "vs_bkhq_exact_median_ms": 1.296,
+      "vs_3d_median_ms": 1.756,
+      "cosine_sim": 0.999987,
+      "max_abs_diff": 0.000729,
+      "compute_plan": {
+        "total_ops": 1808,
+        "ane_ops": 1800,
+        "cpu_ops": 8,
+        "gpu_ops": 0,
+        "ane_op_pct": 99.56,
+        "ane_cost_pct": 63.49,
+        "cpu_op_counts": {
+          "ios18.cast": 3,
+          "ios18.greater_equal": 1,
+          "ios18.add": 1,
+          "select": 1,
+          "ios18.gather": 1,
+          "ios18.transpose": 1
+        },
+        "ane_op_counts": {
+          "ios18.transpose": 432,
+          "ios18.reshape": 432,
+          "ios18.add": 170,
+          "ios18.matmul": 144,
+          "ios18.mul": 144,
+          "ios18.softmax": 144,
+          "ios16.einsum": 144,
+          "ios18.conv": 72,
+          "split": 36,
+          "ios18.layer_norm": 25,
+          "ios18.batch_norm": 25,
+          "ios18.concat": 12,
+          "ios18.gelu": 12,
+          "ios18.slice_by_index": 2,
+          "ios18.expand_dims": 1,
+          "ios16.reduce_l2_norm": 1,
+          "ios18.maximum": 1,
+          "tile": 1,
+          "ios18.real_div": 1,
+          "ios18.cast": 1
+        },
+        "gpu_op_counts": {}
+      }
+    },
+    "bhst_gelu_exact": {
+      "attn_layout": "bhst",
+      "gelu_approx": "none",
+      "mil_gelu_mode": "EXACT",
+      "median_ms": 1.688,
+      "vs_bkhq_exact_median_ms": 1.253,
+      "vs_3d_median_ms": 1.6,
+      "cosine_sim": 0.999987,
+      "max_abs_diff": 0.000836,
+      "compute_plan": {
+        "total_ops": 2252,
+        "ane_ops": 2244,
+        "cpu_ops": 8,
+        "gpu_ops": 0,
+        "ane_op_pct": 99.64,
+        "ane_cost_pct": 65.06,
+        "cpu_op_counts": {
+          "ios18.cast": 3,
+          "ios18.greater_equal": 1,
+          "ios18.add": 1,
+          "select": 1,
+          "ios18.gather": 1,
+          "ios18.transpose": 1
+        },
+        "ane_op_counts": {
+          "ios18.reshape": 864,
+          "ios18.transpose": 444,
+          "ios18.matmul": 288,
+          "ios18.add": 170,
+          "ios18.mul": 144,
+          "ios18.softmax": 144,
+          "ios18.conv": 72,
+          "split": 36,
+          "ios18.layer_norm": 25,
+          "ios18.batch_norm": 25,
+          "ios18.concat": 12,
+          "ios18.gelu": 12,
+          "ios18.slice_by_index": 2,
+          "ios18.expand_dims": 1,
+          "ios16.reduce_l2_norm": 1,
+          "ios18.maximum": 1,
+          "tile": 1,
+          "ios18.real_div": 1,
+          "ios18.cast": 1
+        },
+        "gpu_op_counts": {}
+      }
+    },
+    "bkhq_gelu_exact": {
+      "attn_layout": "bkhq",
+      "gelu_approx": "none",
+      "mil_gelu_mode": "EXACT",
+      "cosine_sim": 0.999987,
+      "max_abs_diff": 0.000729,
+      "median_ms": 1.163,
+      "compute_plan": {
+        "total_ops": 1808,
+        "ane_ops": 1800,
+        "cpu_ops": 8,
+        "gpu_ops": 0,
+        "ane_op_pct": 99.56,
+        "ane_cost_pct": 63.49,
+        "cpu_op_counts": {
+          "ios18.cast": 3,
+          "ios18.greater_equal": 1,
+          "ios18.add": 1,
+          "select": 1,
+          "ios18.gather": 1,
+          "ios18.transpose": 1
+        },
+        "ane_op_counts": {
+          "ios18.transpose": 432,
+          "ios18.reshape": 432,
+          "ios18.add": 170,
+          "ios18.matmul": 144,
+          "ios18.mul": 144,
+          "ios18.softmax": 144,
+          "ios16.einsum": 144,
+          "ios18.conv": 72,
+          "split": 36,
+          "ios18.layer_norm": 25,
+          "ios18.batch_norm": 25,
+          "ios18.concat": 12,
+          "ios18.gelu": 12,
+          "ios18.slice_by_index": 2,
+          "ios18.expand_dims": 1,
+          "ios16.reduce_l2_norm": 1,
+          "ios18.maximum": 1,
+          "tile": 1,
+          "ios18.real_div": 1,
+          "ios18.cast": 1
+        },
+        "gpu_op_counts": {}
+      }
+    }
+  },
+  "shapes": {
+    "b1_s64": {
+      "shape": "1x64",
+      "batch_size": 1,
+      "seq_len": 64,
+      "warmup": 15,
+      "iters": 100,
+      "winner": "3d",
+      "speedup_4d_over_3d": 0.899,
+      "linear_3d": {
+        "median_ms": 0.863,
+        "p95_ms": 1.109,
+        "items_per_sec": 1158.75,
+        "cosine_sim": 0.999986,
+        "max_abs_diff": 0.000906,
+        "compute_plan": {
+          "total_ops": 304,
+          "ane_ops": 297,
+          "cpu_ops": 7,
+          "gpu_ops": 0,
+          "ane_op_pct": 97.7,
+          "ane_cost_pct": 89.07,
+          "cpu_op_counts": {
+            "ios18.cast": 3,
+            "ios18.greater_equal": 1,
+            "ios18.add": 1,
+            "select": 1,
+            "ios18.gather": 1
+          },
+          "ane_op_counts": {
+            "ios18.linear": 72,
+            "ios18.reshape": 48,
+            "ios18.transpose": 48,
+            "ios18.add": 38,
+            "ios18.layer_norm": 25,
+            "ios18.matmul": 24,
+            "ios18.mul": 12,
+            "ios18.softmax": 12,
+            "ios18.gelu": 12,
+            "ios18.slice_by_index": 1,
+            "ios16.reduce_l2_norm": 1,
+            "ios18.maximum": 1,
+            "tile": 1,
+            "ios18.real_div": 1,
+            "ios18.cast": 1
+          },
+          "gpu_op_counts": {}
+        }
+      },
+      "ane_4d": {
+        "median_ms": 0.96,
+        "p95_ms": 1.248,
+        "items_per_sec": 1041.67,
+        "cosine_sim": 0.999987,
+        "max_abs_diff": 0.000729,
+        "compute_plan": {
+          "total_ops": 1808,
+          "ane_ops": 1800,
+          "cpu_ops": 8,
+          "gpu_ops": 0,
+          "ane_op_pct": 99.56,
+          "ane_cost_pct": 76.91,
+          "cpu_op_counts": {
+            "ios18.cast": 3,
+            "ios18.greater_equal": 1,
+            "ios18.add": 1,
+            "select": 1,
+            "ios18.gather": 1,
+            "ios18.transpose": 1
+          },
+          "ane_op_counts": {
+            "ios18.transpose": 432,
+            "ios18.reshape": 432,
+            "ios18.add": 170,
+            "ios18.matmul": 144,
+            "ios18.mul": 144,
+            "ios18.softmax": 144,
+            "ios16.einsum": 144,
+            "ios18.conv": 72,
+            "split": 36,
+            "ios18.layer_norm": 25,
+            "ios18.batch_norm": 25,
+            "ios18.concat": 12,
+            "ios18.gelu": 12,
+            "ios18.slice_by_index": 2,
+            "ios18.expand_dims": 1,
+            "ios16.reduce_l2_norm": 1,
+            "ios18.maximum": 1,
+            "tile": 1,
+            "ios18.real_div": 1,
+            "ios18.cast": 1
+          },
+          "gpu_op_counts": {}
+        }
+      }
+    },
+    "b1_s128": {
+      "shape": "1x128",
+      "batch_size": 1,
+      "seq_len": 128,
+      "warmup": 15,
+      "iters": 100,
+      "winner": "4d",
+      "speedup_4d_over_3d": 1.264,
+      "linear_3d": {
+        "median_ms": 1.47,
+        "p95_ms": 1.565,
+        "items_per_sec": 680.27,
+        "cosine_sim": 0.999982,
+        "max_abs_diff": 0.00096,
+        "compute_plan": {
+          "total_ops": 304,
+          "ane_ops": 297,
+          "cpu_ops": 7,
+          "gpu_ops": 0,
+          "ane_op_pct": 97.7,
+          "ane_cost_pct": 74.44,
+          "source": "baseline_model_manifest"
+        }
+      },
+      "ane_4d": {
+        "median_ms": 1.163,
+        "p95_ms": 1.376,
+        "items_per_sec": 859.85,
+        "cosine_sim": 0.999983,
+        "max_abs_diff": 0.000944,
+        "compute_plan": {
+          "total_ops": 1808,
+          "ane_ops": 1800,
+          "cpu_ops": 8,
+          "gpu_ops": 0,
+          "ane_op_pct": 99.56,
+          "ane_cost_pct": 63.49,
+          "cpu_op_counts": {
+            "ios18.cast": 3,
+            "ios18.greater_equal": 1,
+            "ios18.add": 1,
+            "select": 1,
+            "ios18.gather": 1,
+            "ios18.transpose": 1
+          },
+          "ane_op_counts": {
+            "ios18.transpose": 432,
+            "ios18.reshape": 432,
+            "ios18.add": 170,
+            "ios18.matmul": 144,
+            "ios18.mul": 144,
+            "ios18.softmax": 144,
+            "ios16.einsum": 144,
+            "ios18.conv": 72,
+            "split": 36,
+            "ios18.layer_norm": 25,
+            "ios18.batch_norm": 25,
+            "ios18.concat": 12,
+            "ios18.gelu": 12,
+            "ios18.slice_by_index": 2,
+            "ios18.expand_dims": 1,
+            "ios16.reduce_l2_norm": 1,
+            "ios18.maximum": 1,
+            "tile": 1,
+            "ios18.real_div": 1,
+            "ios18.cast": 1
+          },
+          "gpu_op_counts": {}
+        }
+      }
+    },
+    "b1_s256": {
+      "shape": "1x256",
+      "batch_size": 1,
+      "seq_len": 256,
+      "warmup": 15,
+      "iters": 40,
+      "winner": "4d",
+      "speedup_4d_over_3d": 1.5232,
+      "linear_3d": {
+        "median_ms": 4.012,
+        "p95_ms": 4.103,
+        "items_per_sec": 249.25,
+        "cosine_sim": 0.999989,
+        "max_abs_diff": 0.000666,
+        "compute_plan": {
+          "total_ops": 304,
+          "ane_ops": 297,
+          "cpu_ops": 7,
+          "gpu_ops": 0,
+          "ane_op_pct": 97.7,
+          "ane_cost_pct": 87.25,
+          "source": "baseline_model_manifest"
+        }
+      },
+      "ane_4d": {
+        "median_ms": 2.634,
+        "p95_ms": 2.698,
+        "items_per_sec": 379.65,
+        "cosine_sim": 0.999989,
+        "max_abs_diff": 0.000707,
+        "compute_plan": {
+          "total_ops": 1808,
+          "ane_ops": 1801,
+          "cpu_ops": 7,
+          "gpu_ops": 0,
+          "ane_op_pct": 99.61,
+          "ane_cost_pct": 83.32,
+          "cpu_op_counts": {
+            "ios18.cast": 3,
+            "ios18.greater_equal": 1,
+            "ios18.add": 1,
+            "select": 1,
+            "ios18.gather": 1
+          },
+          "ane_op_counts": {
+            "ios18.transpose": 433,
+            "ios18.reshape": 432,
+            "ios18.add": 170,
+            "ios18.matmul": 144,
+            "ios18.mul": 144,
+            "ios18.softmax": 144,
+            "ios16.einsum": 144,
+            "ios18.conv": 72,
+            "split": 36,
+            "ios18.layer_norm": 25,
+            "ios18.batch_norm": 25,
+            "ios18.concat": 12,
+            "ios18.gelu": 12,
+            "ios18.slice_by_index": 2,
+            "ios18.expand_dims": 1,
+            "ios16.reduce_l2_norm": 1,
+            "ios18.maximum": 1,
+            "tile": 1,
+            "ios18.real_div": 1,
+            "ios18.cast": 1
+          },
+          "gpu_op_counts": {}
+        }
+      }
+    },
+    "b1_s512": {
+      "shape": "1x512",
+      "batch_size": 1,
+      "seq_len": 512,
+      "warmup": 15,
+      "iters": 40,
+      "winner": "4d",
+      "speedup_4d_over_3d": 1.5948,
+      "linear_3d": {
+        "median_ms": 12.559,
+        "p95_ms": 12.71,
+        "items_per_sec": 79.62,
+        "cosine_sim": 0.999986,
+        "max_abs_diff": 0.000906,
+        "compute_plan": {
+          "total_ops": 304,
+          "ane_ops": 297,
+          "cpu_ops": 7,
+          "gpu_ops": 0,
+          "ane_op_pct": 97.7,
+          "ane_cost_pct": 94.62,
+          "source": "baseline_model_manifest"
+        }
+      },
+      "ane_4d": {
+        "median_ms": 7.875,
+        "p95_ms": 7.965,
+        "items_per_sec": 126.98,
+        "cosine_sim": 0.999987,
+        "max_abs_diff": 0.000729,
+        "compute_plan": {
+          "total_ops": 1808,
+          "ane_ops": 1801,
+          "cpu_ops": 7,
+          "gpu_ops": 0,
+          "ane_op_pct": 99.61,
+          "ane_cost_pct": 94.47,
+          "cpu_op_counts": {
+            "ios18.cast": 3,
+            "ios18.greater_equal": 1,
+            "ios18.add": 1,
+            "select": 1,
+            "ios18.gather": 1
+          },
+          "ane_op_counts": {
+            "ios18.transpose": 433,
+            "ios18.reshape": 432,
+            "ios18.add": 170,
+            "ios18.matmul": 144,
+            "ios18.mul": 144,
+            "ios18.softmax": 144,
+            "ios16.einsum": 144,
+            "ios18.conv": 72,
+            "split": 36,
+            "ios18.layer_norm": 25,
+            "ios18.batch_norm": 25,
+            "ios18.concat": 12,
+            "ios18.gelu": 12,
+            "ios18.slice_by_index": 2,
+            "ios18.expand_dims": 1,
+            "ios16.reduce_l2_norm": 1,
+            "ios18.maximum": 1,
+            "tile": 1,
+            "ios18.real_div": 1,
+            "ios18.cast": 1
+          },
+          "gpu_op_counts": {}
+        }
+      }
+    },
+    "b8_s64": {
+      "shape": "8x64",
+      "batch_size": 8,
+      "seq_len": 64,
+      "warmup": 15,
+      "iters": 100,
+      "winner": "4d",
+      "speedup_4d_over_3d": 1.3951,
+      "linear_3d": {
+        "median_ms": 4.008,
+        "p95_ms": 4.462,
+        "items_per_sec": 1996.01,
+        "cosine_sim": 0.999982,
+        "max_abs_diff": 0.00096,
+        "compute_plan": {
+          "total_ops": 304,
+          "ane_ops": 297,
+          "cpu_ops": 7,
+          "gpu_ops": 0,
+          "ane_op_pct": 97.7,
+          "ane_cost_pct": 91.47,
+          "source": "baseline_model_manifest"
+        }
+      },
+      "ane_4d": {
+        "median_ms": 2.873,
+        "p95_ms": 3.407,
+        "items_per_sec": 2784.55,
+        "cosine_sim": 0.999983,
+        "max_abs_diff": 0.000944,
+        "compute_plan": {
+          "total_ops": 1808,
+          "ane_ops": 1801,
+          "cpu_ops": 7,
+          "gpu_ops": 0,
+          "ane_op_pct": 99.61,
+          "ane_cost_pct": 84.55,
+          "cpu_op_counts": {
+            "ios18.cast": 3,
+            "ios18.greater_equal": 1,
+            "ios18.add": 1,
+            "select": 1,
+            "ios18.gather": 1
+          },
+          "ane_op_counts": {
+            "ios18.transpose": 433,
+            "ios18.reshape": 432,
+            "ios18.add": 170,
+            "ios18.matmul": 144,
+            "ios18.mul": 144,
+            "ios18.softmax": 144,
+            "ios16.einsum": 144,
+            "ios18.conv": 72,
+            "split": 36,
+            "ios18.layer_norm": 25,
+            "ios18.batch_norm": 25,
+            "ios18.concat": 12,
+            "ios18.gelu": 12,
+            "ios18.slice_by_index": 2,
+            "ios18.expand_dims": 1,
+            "ios16.reduce_l2_norm": 1,
+            "ios18.maximum": 1,
+            "tile": 1,
+            "ios18.real_div": 1,
+            "ios18.cast": 1
+          },
+          "gpu_op_counts": {}
+        }
+      }
+    },
+    "b8_s128": {
+      "shape": "8x128",
+      "batch_size": 8,
+      "seq_len": 128,
+      "warmup": 15,
+      "iters": 100,
+      "winner": "4d",
+      "speedup_4d_over_3d": 1.4515,
+      "linear_3d": {
+        "median_ms": 9.365,
+        "p95_ms": 10.517,
+        "items_per_sec": 854.24,
+        "cosine_sim": 0.999982,
+        "max_abs_diff": 0.00096,
+        "compute_plan": {
+          "total_ops": 304,
+          "ane_ops": 297,
+          "cpu_ops": 7,
+          "gpu_ops": 0,
+          "ane_op_pct": 97.7,
+          "ane_cost_pct": 93.88,
+          "source": "baseline_model_manifest"
+        }
+      },
+      "ane_4d": {
+        "median_ms": 6.452,
+        "p95_ms": 7.576,
+        "items_per_sec": 1239.93,
+        "cosine_sim": 0.999983,
+        "max_abs_diff": 0.000944,
+        "compute_plan": {
+          "total_ops": 1808,
+          "ane_ops": 1801,
+          "cpu_ops": 7,
+          "gpu_ops": 0,
+          "ane_op_pct": 99.61,
+          "ane_cost_pct": 93.54,
+          "cpu_op_counts": {
+            "ios18.cast": 3,
+            "ios18.greater_equal": 1,
+            "ios18.add": 1,
+            "select": 1,
+            "ios18.gather": 1
+          },
+          "ane_op_counts": {
+            "ios18.transpose": 433,
+            "ios18.reshape": 432,
+            "ios18.add": 170,
+            "ios18.matmul": 144,
+            "ios18.mul": 144,
+            "ios18.softmax": 144,
+            "ios16.einsum": 144,
+            "ios18.conv": 72,
+            "split": 36,
+            "ios18.layer_norm": 25,
+            "ios18.batch_norm": 25,
+            "ios18.concat": 12,
+            "ios18.gelu": 12,
+            "ios18.slice_by_index": 2,
+            "ios18.expand_dims": 1,
+            "ios16.reduce_l2_norm": 1,
+            "ios18.maximum": 1,
+            "tile": 1,
+            "ios18.real_div": 1,
+            "ios18.cast": 1
+          },
+          "gpu_op_counts": {}
+        }
+      }
+    },
+    "b8_s256": {
+      "shape": "8x256",
+      "batch_size": 8,
+      "seq_len": 256,
+      "warmup": 15,
+      "iters": 40,
+      "winner": "4d",
+      "speedup_4d_over_3d": 1.5616,
+      "linear_3d": {
+        "median_ms": 27.804,
+        "p95_ms": 28.237,
+        "items_per_sec": 287.73,
+        "cosine_sim": 0.999982,
+        "max_abs_diff": 0.00096,
+        "compute_plan": {
+          "total_ops": 304,
+          "ane_ops": 297,
+          "cpu_ops": 7,
+          "gpu_ops": 0,
+          "ane_op_pct": 97.7,
+          "ane_cost_pct": 97.47,
+          "source": "baseline_model_manifest"
+        }
+      },
+      "ane_4d": {
+        "median_ms": 17.805,
+        "p95_ms": 18.141,
+        "items_per_sec": 449.31,
+        "cosine_sim": 0.999983,
+        "max_abs_diff": 0.000944,
+        "compute_plan": {
+          "total_ops": 1808,
+          "ane_ops": 1801,
+          "cpu_ops": 7,
+          "gpu_ops": 0,
+          "ane_op_pct": 99.61,
+          "ane_cost_pct": 97.68,
+          "cpu_op_counts": {
+            "ios18.cast": 3,
+            "ios18.greater_equal": 1,
+            "ios18.add": 1,
+            "select": 1,
+            "ios18.gather": 1
+          },
+          "ane_op_counts": {
+            "ios18.transpose": 433,
+            "ios18.reshape": 432,
+            "ios18.add": 170,
+            "ios18.matmul": 144,
+            "ios18.mul": 144,
+            "ios18.softmax": 144,
+            "ios16.einsum": 144,
+            "ios18.conv": 72,
+            "split": 36,
+            "ios18.layer_norm": 25,
+            "ios18.batch_norm": 25,
+            "ios18.concat": 12,
+            "ios18.gelu": 12,
+            "ios18.slice_by_index": 2,
+            "ios18.expand_dims": 1,
+            "ios16.reduce_l2_norm": 1,
+            "ios18.maximum": 1,
+            "tile": 1,
+            "ios18.real_div": 1,
+            "ios18.cast": 1
+          },
+          "gpu_op_counts": {}
+        }
+      }
+    }
+  }
+}

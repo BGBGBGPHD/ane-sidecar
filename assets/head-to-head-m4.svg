@@ -1,0 +1,156 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="560" viewBox="0 0 1280 560" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0a0f1d"/>
+      <stop offset="55%" stop-color="#0d1424"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="aneGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="tealGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0d9488"/>
+      <stop offset="100%" stop-color="#2dd4bf"/>
+    </linearGradient>
+    <linearGradient id="baseGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#60a5fa"/>
+    </linearGradient>
+    <linearGradient id="gpuGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#dc2626"/>
+      <stop offset="100%" stop-color="#f87171"/>
+    </linearGradient>
+    <linearGradient id="roseGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#be123c"/>
+      <stop offset="100%" stop-color="#fb7185"/>
+    </linearGradient>
+    <linearGradient id="orangeGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#c2410c"/>
+      <stop offset="100%" stop-color="#fb923c"/>
+    </linearGradient>
+    <linearGradient id="cpuGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#94a3b8"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="560" rx="18" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1278" height="558" rx="17" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="36" y="44" fill="#f8fafc" font-size="24" font-weight="800" letter-spacing="-0.4">ANE-Sidecar — Apple M4 Head-to-Head Benchmark</text>
+  <text x="36" y="68" fill="#94a3b8" font-size="12.5">Apple M4 · 16 GB Unified Memory · macOS 27.2 · Identical BAAI/bge-small-en-v1.5 · Zero-Sudo libIOReport</text>
+  <rect x="976" y="22" width="268" height="48" rx="10" fill="#064e3b" fill-opacity="0.55" stroke="#10b981" stroke-width="1"/>
+  <text x="1110" y="42" text-anchor="middle" fill="#6ee7b7" font-size="10.5" font-weight="700" letter-spacing="0.6">100% REAL HARDWARE RUN</text>
+  <text x="1110" y="59" text-anchor="middle" fill="#ecfdf5" font-size="11.2" font-weight="600">Same M4 · 3 trials · live GPU Watts</text>
+  <line x1="36" y1="86" x2="1244" y2="86" stroke="#1e293b" stroke-width="1"/>
+  <rect x="36" y="102" width="590" height="404" rx="14" fill="#111827" stroke="#1f2937" stroke-width="1"/>
+  <text x="58" y="132" fill="#f8fafc" font-size="15.5" font-weight="700">1. Foreground LLM Speed Under Background Indexing</text>
+  <text x="58" y="150" fill="#94a3b8" font-size="11">Ollama qwen3.5-9b-abliterated (Q4_K_M, 200 tok, seed=42, temp=0, 3 trials)</text>
+  <rect x="58" y="164" width="546" height="48" rx="9" fill="#064e3b" fill-opacity="0.45" stroke="#10b981" stroke-width="1"/>
+  <text x="331.0" y="185" text-anchor="middle" fill="#6ee7b7" font-size="13.5" font-weight="800">GPU: -29.4% tok/s  vs  ANE INT8 (b=1): -5.7% tok/s</text>
+  <text x="331.0" y="202" text-anchor="middle" fill="#a7f3d0" font-size="10.2">ANE INT8 (b=1) holds 6.55 tok/s while indexing at 134 emb/s</text>
+  <line x1="214.0" y1="228.0" x2="214.0" y2="470.0" stroke="#334155" stroke-width="1"/>
+  <text x="214.0" y="485.0" text-anchor="middle" fill="#64748b" font-size="9.5">0</text>
+  <line x1="276.0" y1="228.0" x2="276.0" y2="470.0" stroke="#1e293b" stroke-width="1" stroke-dasharray="3,4"/>
+  <text x="276.0" y="485.0" text-anchor="middle" fill="#64748b" font-size="9.5">2</text>
+  <line x1="338.0" y1="228.0" x2="338.0" y2="470.0" stroke="#1e293b" stroke-width="1" stroke-dasharray="3,4"/>
+  <text x="338.0" y="485.0" text-anchor="middle" fill="#64748b" font-size="9.5">4</text>
+  <line x1="400.0" y1="228.0" x2="400.0" y2="470.0" stroke="#1e293b" stroke-width="1" stroke-dasharray="3,4"/>
+  <text x="400.0" y="485.0" text-anchor="middle" fill="#64748b" font-size="9.5">6</text>
+  <line x1="462.0" y1="228.0" x2="462.0" y2="470.0" stroke="#1e293b" stroke-width="1" stroke-dasharray="3,4"/>
+  <text x="462.0" y="485.0" text-anchor="middle" fill="#64748b" font-size="9.5">8</text>
+  <text x="338.0" y="498.0" text-anchor="middle" fill="#64748b" font-size="9.2">Decode throughput (tokens/sec · higher is better)</text>
+  <text x="204" y="255.4" text-anchor="end" fill="#e2e8f0" font-size="11.2" font-weight="700">LLM Solo</text>
+  <text x="204" y="268.4" text-anchor="end" fill="#64748b" font-size="9.2">Baseline (no indexing)</text>
+  <rect x="214" y="244.3" width="215.4" height="26.2" rx="5" fill="url(#baseGrad)"/>
+  <text x="472.0" y="255.9" fill="#93c5fd" font-size="10.4" font-weight="700">6.95 tok/s (base)</text>
+  <text x="472.0" y="268.6" fill="#94a3b8" font-size="9.1">2.7 W</text>
+  <text x="204" y="302.2" text-anchor="end" fill="#e2e8f0" font-size="11.2" font-weight="700">+ PyTorch MPS</text>
+  <text x="204" y="315.2" text-anchor="end" fill="#64748b" font-size="9.2">bge-small FP16 · b=8 GPU</text>
+  <rect x="214" y="291.1" width="164.1" height="26.2" rx="5" fill="url(#gpuGrad)"/>
+  <text x="472.0" y="302.7" fill="#fca5a5" font-size="10.4" font-weight="700">5.29 tok/s (-23.8%)</text>
+  <text x="472.0" y="315.4" fill="#94a3b8" font-size="9.1">25 emb/s · 2.8 W</text>
+  <text x="204" y="349.0" text-anchor="end" fill="#e2e8f0" font-size="11.2" font-weight="700">+ CoreML GPU</text>
+  <text x="204" y="362.0" text-anchor="end" fill="#64748b" font-size="9.2">ane-sidecar --compute gpu</text>
+  <rect x="214" y="337.9" width="152.1" height="26.2" rx="5" fill="url(#orangeGrad)"/>
+  <text x="472.0" y="349.5" fill="#fdba74" font-size="10.4" font-weight="700">4.91 tok/s (-29.4%)</text>
+  <text x="472.0" y="362.2" fill="#94a3b8" font-size="9.1">16 emb/s · 2.5 W</text>
+  <text x="204" y="395.8" text-anchor="end" fill="#e2e8f0" font-size="11.2" font-weight="700">+ ANE INT8 (b=1)</text>
+  <text x="204" y="408.8" text-anchor="end" fill="#64748b" font-size="9.2">ane-sidecar · s=128 ANE</text>
+  <rect x="214" y="384.7" width="203.2" height="26.2" rx="5" fill="url(#tealGrad)"/>
+  <text x="472.0" y="396.3" fill="#5eead4" font-size="10.4" font-weight="700">6.55 tok/s (-5.7%)</text>
+  <text x="472.0" y="409.0" fill="#94a3b8" font-size="9.1">134 emb/s · 2.4 W</text>
+  <text x="204" y="442.6" text-anchor="end" fill="#e2e8f0" font-size="11.2" font-weight="700">+ ANE INT8 (b=8)</text>
+  <text x="204" y="455.6" text-anchor="end" fill="#64748b" font-size="9.2">ane-sidecar · s=128 ANE</text>
+  <rect x="214" y="431.5" width="157.2" height="26.2" rx="5" fill="url(#aneGrad)"/>
+  <text x="472.0" y="443.1" fill="#6ee7b7" font-size="10.4" font-weight="700">5.07 tok/s (-27.0%)</text>
+  <text x="472.0" y="455.8" fill="#94a3b8" font-size="9.1">227 emb/s · 2.1 W</text>
+  <rect x="654" y="102" width="590" height="404" rx="14" fill="#111827" stroke="#1f2937" stroke-width="1"/>
+  <text x="676" y="132" fill="#f8fafc" font-size="15.5" font-weight="700">2. Same-Machine bge-small-en-v1.5 Head-to-Head</text>
+  <text x="676" y="150" fill="#94a3b8" font-size="11">128 identical sentences · throughput (emb/s) + live IOReport GPU Watts</text>
+  <rect x="676" y="164" width="546" height="48" rx="9" fill="#064e3b" fill-opacity="0.45" stroke="#10b981" stroke-width="1"/>
+  <text x="949.0" y="185" text-anchor="middle" fill="#6ee7b7" font-size="13.5" font-weight="800">3.8× faster than MLX Native · 8.7× less GPU W</text>
+  <text x="949.0" y="202" text-anchor="middle" fill="#a7f3d0" font-size="10.2">ANE 785 emb/s @ 0.63 W  vs  MLX Native 205 emb/s @ 5.45 W</text>
+  <text x="1196" y="224.0" text-anchor="middle" fill="#94a3b8" font-size="9.0" font-weight="700">GPU W</text>
+  <line x1="812.0" y1="230.0" x2="812.0" y2="470.0" stroke="#334155" stroke-width="1"/>
+  <text x="812.0" y="485.0" text-anchor="middle" fill="#64748b" font-size="9.5">0</text>
+  <line x1="874.0" y1="230.0" x2="874.0" y2="470.0" stroke="#1e293b" stroke-width="1" stroke-dasharray="3,4"/>
+  <text x="874.0" y="485.0" text-anchor="middle" fill="#64748b" font-size="9.5">250</text>
+  <line x1="936.0" y1="230.0" x2="936.0" y2="470.0" stroke="#1e293b" stroke-width="1" stroke-dasharray="3,4"/>
+  <text x="936.0" y="485.0" text-anchor="middle" fill="#64748b" font-size="9.5">500</text>
+  <line x1="998.0" y1="230.0" x2="998.0" y2="470.0" stroke="#1e293b" stroke-width="1" stroke-dasharray="3,4"/>
+  <text x="998.0" y="485.0" text-anchor="middle" fill="#64748b" font-size="9.5">750</text>
+  <line x1="1060.0" y1="230.0" x2="1060.0" y2="470.0" stroke="#1e293b" stroke-width="1" stroke-dasharray="3,4"/>
+  <text x="1060.0" y="485.0" text-anchor="middle" fill="#64748b" font-size="9.5">1000</text>
+  <text x="936.0" y="498.0" text-anchor="middle" fill="#64748b" font-size="9.2">Throughput (embeddings/sec · higher is better)</text>
+  <text x="802" y="247.1" text-anchor="end" fill="#e2e8f0" font-size="10.4" font-weight="700">FastEmbed CPU</text>
+  <text x="802" y="258.1" text-anchor="end" fill="#64748b" font-size="8.6">ONNX fused FP16 · b=1</text>
+  <rect x="812" y="239.3" width="45.9" height="18.7" rx="4" fill="url(#cpuGrad)"/>
+  <text x="1068.0" y="252.2" fill="#cbd5e1" font-size="10.0" font-weight="700">185 emb/s</text>
+  <rect x="1165" y="239.1" width="62" height="19" rx="5" fill="#064e3b" fill-opacity="0.65" stroke="#10b981" stroke-width="0.9"/>
+  <text x="1196" y="252.1" text-anchor="middle" fill="#6ee7b7" font-size="9.5" font-weight="700">0.39 W</text>
+  <text x="802" y="276.4" text-anchor="end" fill="#e2e8f0" font-size="10.4" font-weight="700">FastEmbed CPU</text>
+  <text x="802" y="287.4" text-anchor="end" fill="#64748b" font-size="8.6">ONNX fused FP16 · b=32</text>
+  <rect x="812" y="268.5" width="47.0" height="18.7" rx="4" fill="url(#cpuGrad)"/>
+  <text x="1068.0" y="281.5" fill="#cbd5e1" font-size="10.0" font-weight="700">190 emb/s</text>
+  <rect x="1165" y="268.4" width="62" height="19" rx="5" fill="#064e3b" fill-opacity="0.65" stroke="#10b981" stroke-width="0.9"/>
+  <text x="1196" y="281.4" text-anchor="middle" fill="#6ee7b7" font-size="9.5" font-weight="700">0.50 W</text>
+  <text x="802" y="305.6" text-anchor="end" fill="#e2e8f0" font-size="10.4" font-weight="700">PyTorch MPS</text>
+  <text x="802" y="316.6" text-anchor="end" fill="#64748b" font-size="8.6">Metal GPU FP16 · b=8</text>
+  <rect x="812" y="297.8" width="28.1" height="18.7" rx="4" fill="url(#gpuGrad)"/>
+  <text x="1068.0" y="310.7" fill="#fca5a5" font-size="10.0" font-weight="700">113 emb/s</text>
+  <rect x="1165" y="297.6" width="62" height="19" rx="5" fill="#7f1d1d" fill-opacity="0.65" stroke="#ef4444" stroke-width="0.9"/>
+  <text x="1196" y="310.6" text-anchor="middle" fill="#fca5a5" font-size="9.5" font-weight="700">4.42 W</text>
+  <text x="802" y="334.9" text-anchor="end" fill="#e2e8f0" font-size="10.4" font-weight="700">MLX Native</text>
+  <text x="802" y="345.9" text-anchor="end" fill="#64748b" font-size="8.6">Metal GPU FP16 · b=8</text>
+  <rect x="812" y="327.0" width="50.9" height="18.7" rx="4" fill="url(#orangeGrad)"/>
+  <text x="1068.0" y="340.0" fill="#fdba74" font-size="10.0" font-weight="700">205 emb/s</text>
+  <rect x="1165" y="326.9" width="62" height="19" rx="5" fill="#7f1d1d" fill-opacity="0.65" stroke="#ef4444" stroke-width="0.9"/>
+  <text x="1196" y="339.9" text-anchor="middle" fill="#fca5a5" font-size="9.5" font-weight="700">5.45 W</text>
+  <text x="802" y="364.1" text-anchor="end" fill="#e2e8f0" font-size="10.4" font-weight="700">CoreML GPU</text>
+  <text x="802" y="375.1" text-anchor="end" fill="#64748b" font-size="8.6">FP16 · b=1 · s=128</text>
+  <rect x="812" y="356.3" width="41.6" height="18.7" rx="4" fill="url(#roseGrad)"/>
+  <text x="1068.0" y="369.2" fill="#fda4af" font-size="10.0" font-weight="700">168 emb/s</text>
+  <rect x="1165" y="356.1" width="62" height="19" rx="5" fill="#7f1d1d" fill-opacity="0.65" stroke="#ef4444" stroke-width="0.9"/>
+  <text x="1196" y="369.1" text-anchor="middle" fill="#fca5a5" font-size="9.5" font-weight="700">6.03 W</text>
+  <text x="802" y="393.4" text-anchor="end" fill="#e2e8f0" font-size="10.4" font-weight="700">ANE INT8</text>
+  <text x="802" y="404.4" text-anchor="end" fill="#64748b" font-size="8.6">W8A16 · b=1 · s=128</text>
+  <rect x="812" y="385.5" width="118.3" height="18.7" rx="4" fill="url(#tealGrad)"/>
+  <text x="1068.0" y="398.5" fill="#5eead4" font-size="10.0" font-weight="700">477 emb/s</text>
+  <rect x="1165" y="385.4" width="62" height="19" rx="5" fill="#064e3b" fill-opacity="0.65" stroke="#10b981" stroke-width="0.9"/>
+  <text x="1196" y="398.4" text-anchor="middle" fill="#6ee7b7" font-size="9.5" font-weight="700">0.62 W</text>
+  <text x="802" y="422.6" text-anchor="end" fill="#e2e8f0" font-size="10.4" font-weight="700">ANE FP16</text>
+  <text x="802" y="433.6" text-anchor="end" fill="#64748b" font-size="8.6">b=1 · s=128</text>
+  <rect x="812" y="414.8" width="147.9" height="18.7" rx="4" fill="url(#aneGrad)"/>
+  <text x="1068.0" y="427.7" fill="#6ee7b7" font-size="10.0" font-weight="700">596 emb/s</text>
+  <rect x="1165" y="414.6" width="62" height="19" rx="5" fill="#064e3b" fill-opacity="0.65" stroke="#10b981" stroke-width="0.9"/>
+  <text x="1196" y="427.6" text-anchor="middle" fill="#6ee7b7" font-size="9.5" font-weight="700">0.61 W</text>
+  <text x="802" y="451.9" text-anchor="end" fill="#e2e8f0" font-size="10.4" font-weight="700">ANE FP16</text>
+  <text x="802" y="462.9" text-anchor="end" fill="#64748b" font-size="8.6">b=8 · s=128</text>
+  <rect x="812" y="444.0" width="194.6" height="18.7" rx="4" fill="url(#aneGrad)"/>
+  <text x="1068.0" y="457.0" fill="#6ee7b7" font-size="10.0" font-weight="700">785 emb/s</text>
+  <rect x="1165" y="443.9" width="62" height="19" rx="5" fill="#064e3b" fill-opacity="0.65" stroke="#10b981" stroke-width="0.9"/>
+  <text x="1196" y="456.9" text-anchor="middle" fill="#6ee7b7" font-size="9.5" font-weight="700">0.63 W</text>
+  <line x1="36" y1="520" x2="1244" y2="520" stroke="#1e293b" stroke-width="1"/>
+  <text x="36" y="540" fill="#64748b" font-size="9.8">Notes: FastEmbed = ONNX CPU (dynamic ~15–25 tok). MPS, MLX &amp; ane-sidecar = fixed seq_len=128 · MLX cos=0.99950. GPU W via zero-sudo libIOReport.dylib.</text>
+  <text x="1244" y="540" text-anchor="end" fill="#475569" font-size="9.8">Source: bench/results/head_to_head_m4.json</text>
+</svg>

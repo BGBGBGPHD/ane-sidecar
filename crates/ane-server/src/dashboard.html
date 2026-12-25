@@ -1,0 +1,2478 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark" />
+  <title>ANE-Sidecar · Live Neural Engine Monitor</title>
+  <style>
+    :root {
+      --bg: #090d16;
+      --bg-elev: #0d1322;
+      --card: #111827;
+      --card-hover: #141d30;
+      --input: #0b111e;
+      --border: rgba(148, 163, 184, 0.14);
+      --border-strong: rgba(148, 163, 184, 0.24);
+      --text: #f1f5f9;
+      --text-soft: #cbd5e1;
+      --muted: #8b9bb4;
+      --ane: #10b981;
+      --ane-soft: rgba(16, 185, 129, 0.14);
+      --ane-border: rgba(16, 185, 129, 0.35);
+      --gpu: #f43f5e;
+      --gpu-soft: rgba(244, 63, 94, 0.14);
+      --gpu-border: rgba(244, 63, 94, 0.35);
+      --cyan: #38bdf8;
+      --cyan-soft: rgba(56, 189, 248, 0.14);
+      --cyan-border: rgba(56, 189, 248, 0.35);
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --amber-border: rgba(245, 158, 11, 0.38);
+      --sans: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', system-ui, sans-serif;
+      --mono: 'SF Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --radius: 14px;
+      --radius-sm: 9px;
+      --shadow: 0 12px 32px -18px rgba(0, 0, 0, 0.75);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background-color: var(--bg);
+      background-image:
+        radial-gradient(900px 420px at 8% -10%, rgba(16, 185, 129, 0.09), transparent 60%),
+        radial-gradient(850px 420px at 94% -8%, rgba(56, 189, 248, 0.08), transparent 58%);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+    }
+
+    .tabular {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .mono {
+      font-family: var(--mono);
+    }
+
+    .app {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 0 20px 44px;
+    }
+
+    /* Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: rgba(9, 13, 22, 0.82);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+      margin: 0 -20px 22px;
+      padding: 13px 20px;
+    }
+
+    .topbar-inner {
+      max-width: 1340px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .logo-mark {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: linear-gradient(145deg, rgba(16, 185, 129, 0.22), rgba(56, 189, 248, 0.14));
+      border: 1px solid var(--ane-border);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      box-shadow: 0 0 22px -6px rgba(16, 185, 129, 0.45);
+    }
+
+    .brand-text {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .brand-row {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex-wrap: wrap;
+    }
+
+    .brand-name {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+
+    .brand-sub {
+      font-size: 11.5px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    /* Pills & Badges */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      border: 1px solid var(--border);
+      background: rgba(148, 163, 184, 0.08);
+      color: var(--text-soft);
+      white-space: nowrap;
+    }
+
+    .pill-ane {
+      background: var(--ane-soft);
+      border-color: var(--ane-border);
+      color: #6ee7b7;
+    }
+
+    .pill-cyan {
+      background: var(--cyan-soft);
+      border-color: var(--cyan-border);
+      color: #7dd3fc;
+    }
+
+    .pill-amber {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: #fcd34d;
+    }
+
+    .pill-gpu {
+      background: var(--gpu-soft);
+      border-color: var(--gpu-border);
+      color: #fda4af;
+    }
+
+    .pill-verify {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 5px 11px;
+    }
+
+    .pill-chip {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: 0.01em;
+      padding: 4px 10px;
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.11), rgba(16, 185, 129, 0.10));
+      border-color: rgba(56, 189, 248, 0.28);
+      color: #bae6fd;
+    }
+
+    .pill-chip[hidden] {
+      display: none;
+    }
+
+    .live-indicator {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-soft);
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid var(--border);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+      position: relative;
+      flex-shrink: 0;
+    }
+
+    .dot.live {
+      background: var(--ane);
+      box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.65);
+      animation: pulse 1.8s ease-out infinite;
+    }
+
+    .dot.paused {
+      background: var(--amber);
+      animation: none;
+    }
+
+    .dot.error {
+      background: var(--gpu);
+      animation: none;
+    }
+
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.62); }
+      70% { box-shadow: 0 0 0 8px rgba(16, 185, 129, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: #172033;
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease, transform 80ms ease;
+      white-space: nowrap;
+    }
+
+    .btn:hover:not(:disabled) {
+      background: #1f2b44;
+      border-color: rgba(148, 163, 184, 0.36);
+    }
+
+    .btn:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: linear-gradient(180deg, #10b981, #059669);
+      border-color: rgba(110, 231, 183, 0.45);
+      color: #03150e;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: linear-gradient(180deg, #34d399, #10b981);
+      border-color: rgba(167, 243, 208, 0.65);
+    }
+
+    .btn-ghost {
+      background: transparent;
+      border-color: var(--border);
+      color: var(--muted);
+      padding: 4px 9px;
+      font-size: 11.5px;
+    }
+
+    .btn-ghost:hover:not(:disabled) {
+      color: var(--text);
+      background: rgba(148, 163, 184, 0.09);
+    }
+
+    /* Alert Banner */
+    .alert {
+      display: none;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      margin-bottom: 16px;
+      border-radius: var(--radius-sm);
+      background: rgba(244, 63, 94, 0.1);
+      border: 1px solid var(--gpu-border);
+      color: #fecdd3;
+      font-size: 12.5px;
+    }
+
+    .alert.show {
+      display: flex;
+    }
+
+    /* KPI Grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 255, 255, 0.03);
+    }
+
+    .kpi-card {
+      padding: 15px 16px 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 8px;
+      position: relative;
+      overflow: hidden;
+      transition: border-color 160ms ease, background 160ms ease;
+    }
+
+    .kpi-card::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 2px;
+      background: var(--accent-bar, transparent);
+      opacity: 0.78;
+    }
+
+    .kpi-card:hover {
+      border-color: var(--border-strong);
+      background: var(--card-hover);
+    }
+
+    .kpi-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--muted);
+      letter-spacing: 0.02em;
+      text-transform: uppercase;
+    }
+
+    .kpi-value {
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      line-height: 1.15;
+      color: var(--text);
+    }
+
+    .kpi-sub {
+      font-size: 11.5px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .mini-bar {
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.14);
+      overflow: hidden;
+      margin-top: 2px;
+    }
+
+    .mini-bar-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #fb7185, #f43f5e);
+      transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* Section Header */
+    .panel {
+      padding: 18px 20px;
+      margin-bottom: 18px;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+
+    .panel-title {
+      font-size: 14.5px;
+      font-weight: 650;
+      letter-spacing: -0.01em;
+      color: var(--text);
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .panel-meta {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    /* Charts Grid */
+    .charts-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+
+    .chart-card {
+      padding: 16px 18px 14px;
+    }
+
+    .chart-legend {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-size: 11.5px;
+      color: var(--text-soft);
+      flex-wrap: wrap;
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .swatch {
+      width: 9px;
+      height: 9px;
+      border-radius: 3px;
+      display: inline-block;
+    }
+
+    .chart-wrap {
+      display: grid;
+      grid-template-columns: 46px 1fr;
+      gap: 8px;
+      align-items: stretch;
+      margin-top: 8px;
+    }
+
+    .chart-wrap.dual {
+      grid-template-columns: 42px 1fr 48px;
+    }
+
+    .y-axis {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--muted);
+      text-align: right;
+      padding: 2px 0 4px;
+      user-select: none;
+    }
+
+    .y-axis.right {
+      text-align: left;
+      color: #7dd3fc;
+    }
+
+    .y-axis.gpu-tint {
+      color: #fda4af;
+    }
+
+    .svg-stage {
+      position: relative;
+      height: 158px;
+      border-radius: 10px;
+      background:
+        linear-gradient(180deg, rgba(15, 23, 42, 0.45), rgba(9, 13, 22, 0.65));
+      border: 1px solid rgba(148, 163, 184, 0.1);
+      overflow: hidden;
+    }
+
+    .svg-stage svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .chart-tooltip {
+      position: absolute;
+      top: 8px;
+      right: 10px;
+      pointer-events: none;
+      padding: 4px 8px;
+      border-radius: 7px;
+      background: rgba(9, 13, 22, 0.9);
+      border: 1px solid var(--border-strong);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text);
+      opacity: 0;
+      transition: opacity 120ms ease;
+      white-space: nowrap;
+    }
+
+    .chart-tooltip.visible {
+      opacity: 1;
+    }
+
+    .chart-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 9px;
+      font-size: 11.5px;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+
+    .chart-stats {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      font-family: var(--mono);
+      font-size: 11px;
+      flex-wrap: wrap;
+    }
+
+    /* Models & MLComputePlan Breakdown */
+    .models-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .model-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 15px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+
+    .model-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .model-id {
+      font-family: var(--mono);
+      font-size: 13.5px;
+      font-weight: 650;
+      color: var(--text);
+      word-break: break-all;
+    }
+
+    .model-sub {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .stack-bar {
+      display: flex;
+      width: 100%;
+      height: 14px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.12);
+      overflow: hidden;
+      border: 1px solid rgba(148, 163, 184, 0.12);
+    }
+
+    .seg {
+      height: 100%;
+      transition: width 350ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .seg-ane { background: linear-gradient(90deg, #059669, #10b981); }
+    .seg-cpu { background: linear-gradient(90deg, #d97706, #f59e0b); }
+    .seg-gpu { background: linear-gradient(90deg, #e11d48, #f43f5e); }
+
+    .model-metrics {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      font-size: 11.5px;
+    }
+
+    .metric-chip {
+      padding: 6px 9px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.7);
+      border: 1px solid rgba(148, 163, 184, 0.11);
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .metric-chip .k {
+      font-size: 10.5px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .metric-chip .v {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .summary-line {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-soft);
+      background: rgba(148, 163, 184, 0.05);
+      border: 1px solid rgba(148, 163, 184, 0.1);
+      border-radius: 8px;
+      padding: 7px 10px;
+      word-break: break-word;
+    }
+
+    details.fallbacks {
+      border-top: 1px solid var(--border);
+      padding-top: 9px;
+    }
+
+    details.fallbacks summary {
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+      user-select: none;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    details.fallbacks summary::-webkit-details-marker {
+      display: none;
+    }
+
+    details.fallbacks summary:hover {
+      color: var(--text-soft);
+    }
+
+    details.fallbacks[open] summary .chev {
+      transform: rotate(90deg);
+    }
+
+    .chev {
+      display: inline-block;
+      transition: transform 140ms ease;
+      font-size: 11px;
+    }
+
+    .fallback-list {
+      margin: 9px 0 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .fallback-list li {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: #fde68a;
+      background: rgba(245, 158, 11, 0.07);
+      border: 1px solid rgba(245, 158, 11, 0.18);
+      border-radius: 6px;
+      padding: 4px 8px;
+    }
+
+    .empty-state {
+      color: var(--muted);
+      font-size: 13px;
+      padding: 18px 14px;
+      text-align: center;
+      border: 1px dashed rgba(148, 163, 184, 0.2);
+      border-radius: 10px;
+      grid-column: 1 / -1;
+    }
+
+    /* Playground Tabs */
+    .tabs {
+      display: inline-flex;
+      padding: 3px;
+      border-radius: 10px;
+      background: var(--input);
+      border: 1px solid var(--border);
+      gap: 3px;
+    }
+
+    .tab-btn {
+      padding: 6px 13px;
+      border-radius: 7px;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-family: var(--sans);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 140ms ease, color 140ms ease;
+    }
+
+    .tab-btn:hover {
+      color: var(--text-soft);
+    }
+
+    .tab-btn.active {
+      background: #1a2439;
+      color: var(--text);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    }
+
+    .tab-pane {
+      display: none;
+    }
+
+    .tab-pane.active {
+      display: block;
+    }
+
+    .form-row {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      margin-bottom: 12px;
+    }
+
+    .field label {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--muted);
+      letter-spacing: 0.02em;
+    }
+
+    .input, .textarea {
+      background: var(--input);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13.5px;
+      padding: 9px 12px;
+      outline: none;
+      transition: border-color 140ms ease, box-shadow 140ms ease;
+    }
+
+    .input:focus, .textarea:focus {
+      border-color: var(--cyan);
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
+    }
+
+    .input.grow {
+      flex: 1 1 280px;
+      min-width: 0;
+    }
+
+    .input.num {
+      width: 78px;
+      font-family: var(--mono);
+      text-align: center;
+    }
+
+    .textarea {
+      width: 100%;
+      min-height: 120px;
+      resize: vertical;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.55;
+    }
+
+    .toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--text-soft);
+      cursor: pointer;
+      user-select: none;
+      padding: 7px 11px;
+      border-radius: var(--radius-sm);
+      background: var(--input);
+      border: 1px solid var(--border);
+    }
+
+    .toggle input {
+      accent-color: var(--ane);
+      width: 15px;
+      height: 15px;
+      margin: 0;
+      cursor: pointer;
+    }
+
+    .status-line {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 12px;
+      min-height: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .status-line.err {
+      color: #fda4af;
+    }
+
+    .status-line.ok {
+      color: #6ee7b7;
+    }
+
+    /* Search Hits */
+    .hits-list {
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+    }
+
+    .hit-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      overflow: hidden;
+      transition: border-color 140ms ease;
+    }
+
+    .hit-card:hover {
+      border-color: var(--border-strong);
+    }
+
+    .hit-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 13px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+      background: rgba(15, 23, 42, 0.55);
+      flex-wrap: wrap;
+    }
+
+    .hit-loc {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+
+    .rank-badge {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      color: #7dd3fc;
+      background: var(--cyan-soft);
+      border: 1px solid var(--cyan-border);
+      padding: 2px 7px;
+      border-radius: 6px;
+    }
+
+    .hit-path {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      color: var(--text);
+      word-break: break-all;
+    }
+
+    .score-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .score-badge {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: rgba(148, 163, 184, 0.08);
+      color: var(--text-soft);
+    }
+
+    .score-badge.main {
+      color: #6ee7b7;
+      border-color: var(--ane-border);
+      background: var(--ane-soft);
+      font-weight: 700;
+    }
+
+    .score-badge.vec {
+      color: #7dd3fc;
+      border-color: rgba(56, 189, 248, 0.25);
+    }
+
+    .score-badge.bm25 {
+      color: #fcd34d;
+      border-color: rgba(245, 158, 11, 0.28);
+    }
+
+    .score-badge.rerank {
+      color: #fda4af;
+      border-color: rgba(244, 63, 94, 0.28);
+    }
+
+    .hit-code {
+      margin: 0;
+      padding: 11px 14px;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.55;
+      color: #e2e8f0;
+      background: #070b13;
+      overflow-x: auto;
+      white-space: pre;
+      tab-size: 2;
+    }
+
+    /* Rerank Results */
+    .rerank-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .rerank-item {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .rerank-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+    }
+
+    .rerank-bar-track {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.12);
+      overflow: hidden;
+    }
+
+    .rerank-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #0ea5e9, #10b981);
+      transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .rerank-doc {
+      font-family: var(--mono);
+      font-size: 12.2px;
+      color: #e2e8f0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      line-height: 1.5;
+    }
+
+    /* Footer */
+    .footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 8px;
+      padding-top: 14px;
+      border-top: 1px solid rgba(148, 163, 184, 0.1);
+      font-size: 11.5px;
+      color: var(--muted);
+      flex-wrap: wrap;
+    }
+
+    /* Responsive */
+    @media (max-width: 1180px) {
+      .kpi-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 880px) {
+      .charts-grid,
+      .models-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .app {
+        padding: 0 12px 32px;
+      }
+      .topbar {
+        margin: 0 -12px 16px;
+        padding: 12px;
+      }
+      .kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+      .kpi-value {
+        font-size: 20px;
+      }
+      .panel {
+        padding: 14px;
+      }
+    }
+
+    @media (max-width: 420px) {
+      .kpi-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <div class="logo-mark" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="5" y="5" width="14" height="14" rx="3" />
+              <rect x="9" y="9" width="6" height="6" rx="1" stroke="#38bdf8" />
+              <path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3" />
+            </svg>
+          </div>
+          <div class="brand-text">
+            <div class="brand-row">
+              <span class="brand-name">ANE-Sidecar</span>
+              <span class="pill pill-ane" id="device-badge">Apple Neural Engine</span>
+              <span class="pill pill-chip tabular" id="chip-pill" hidden title="Detected Apple Silicon hardware profile"></span>
+            </div>
+            <div class="brand-sub">
+              <span id="compute-target-label">target: —</span>
+              <span>·</span>
+              <span class="tabular" id="uptime-label">uptime: —</span>
+              <span>·</span>
+              <span id="last-poll-label">waiting for telemetry…</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="header-actions">
+          <span class="pill pill-verify" id="gpu-ops-pill" title="Verified GPU operations from MLComputePlan">AUDIT PENDING</span>
+          <div class="live-indicator" id="live-indicator">
+            <span class="dot" id="live-dot"></span>
+            <span id="live-text">Connecting</span>
+          </div>
+          <button type="button" class="btn" id="toggle-poll-btn" aria-pressed="false">Pause</button>
+        </div>
+      </div>
+    </header>
+
+    <div class="alert" id="conn-alert" role="status" aria-live="polite">
+      <strong style="color:#fda4af">Telemetry unreachable</strong>
+      <span id="conn-alert-msg">Retrying every 1.5s…</span>
+    </div>
+
+    <!-- 6 KPI Cards -->
+    <section class="kpi-grid" aria-label="Key telemetry metrics">
+      <div class="card kpi-card" style="--accent-bar: linear-gradient(90deg, #f43f5e, #fb7185);">
+        <div class="kpi-label">
+          <span>GPU Power</span>
+          <span class="mono" style="font-size:10px;color:#fda4af">W</span>
+        </div>
+        <div class="kpi-value tabular" id="kpi-power">—</div>
+        <div class="kpi-sub" id="kpi-power-sub">IOReport · no sudo</div>
+      </div>
+
+      <div class="card kpi-card" style="--accent-bar: linear-gradient(90deg, #f43f5e, #38bdf8);">
+        <div class="kpi-label">
+          <span>GPU Utilization</span>
+          <span class="mono" style="font-size:10px;color:#fda4af">%</span>
+        </div>
+        <div>
+          <div class="kpi-value tabular" id="kpi-gpu-util">—</div>
+          <div class="mini-bar" aria-hidden="true">
+            <div class="mini-bar-fill" id="kpi-gpu-bar"></div>
+          </div>
+        </div>
+        <div class="kpi-sub tabular" id="kpi-gpu-mem">mem: —</div>
+      </div>
+
+      <div class="card kpi-card" style="--accent-bar: linear-gradient(90deg, #10b981, #34d399);">
+        <div class="kpi-label">
+          <span>ANE Op Coverage</span>
+          <span class="mono" style="font-size:10px;color:#6ee7b7">%</span>
+        </div>
+        <div class="kpi-value tabular" id="kpi-ane-pct">—</div>
+        <div class="kpi-sub tabular" id="kpi-ane-sub">awaiting MLComputePlan</div>
+      </div>
+
+      <div class="card kpi-card" style="--accent-bar: linear-gradient(90deg, #38bdf8, #0ea5e9);">
+        <div class="kpi-label">
+          <span>Requests Served</span>
+          <span class="mono" style="font-size:10px;color:#7dd3fc">req</span>
+        </div>
+        <div class="kpi-value tabular" id="kpi-requests">—</div>
+        <div class="kpi-sub tabular" id="kpi-requests-sub">embed — · rerank —</div>
+      </div>
+
+      <div class="card kpi-card" style="--accent-bar: linear-gradient(90deg, #10b981, #38bdf8);">
+        <div class="kpi-label">
+          <span>Tokens Processed</span>
+          <span class="mono" style="font-size:10px;color:#6ee7b7">tok</span>
+        </div>
+        <div class="kpi-value tabular" id="kpi-tokens">—</div>
+        <div class="kpi-sub tabular" id="kpi-tokens-sub">embed — · rerank —</div>
+      </div>
+
+      <div class="card kpi-card" style="--accent-bar: linear-gradient(90deg, #38bdf8, #818cf8);">
+        <div class="kpi-label">
+          <span>Avg Latency</span>
+          <span class="mono" style="font-size:10px;color:#7dd3fc">ms</span>
+        </div>
+        <div class="kpi-value tabular" id="kpi-latency">—</div>
+        <div class="kpi-sub tabular" id="kpi-latency-sub">server mean</div>
+      </div>
+    </section>
+
+    <!-- Live Sparklines -->
+    <section class="charts-grid" aria-label="Rolling telemetry charts">
+      <div class="card chart-card">
+        <div class="panel-header" style="margin-bottom:4px">
+          <h2 class="panel-title">GPU Power (W)</h2>
+          <div class="chart-legend">
+            <span class="legend-item">
+              <span class="swatch" style="background:var(--gpu)"></span>
+              <span class="mono" id="power-latest-badge">— W</span>
+            </span>
+          </div>
+        </div>
+        <div class="chart-wrap">
+          <div class="y-axis gpu-tint">
+            <span id="power-y-max">1.0W</span>
+            <span id="power-y-mid">0.5W</span>
+            <span>0.0W</span>
+          </div>
+          <div class="svg-stage" id="power-stage">
+            <svg id="power-svg" viewBox="0 0 600 158" preserveAspectRatio="none" aria-label="GPU power history sparkline">
+              <defs>
+                <linearGradient id="power-grad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#f43f5e" stop-opacity="0.32" />
+                  <stop offset="100%" stop-color="#f43f5e" stop-opacity="0.01" />
+                </linearGradient>
+              </defs>
+              <g stroke="rgba(148,163,184,0.12)" stroke-width="1" stroke-dasharray="4 4">
+                <line x1="0" y1="20" x2="600" y2="20" vector-effect="non-scaling-stroke" />
+                <line x1="0" y1="79" x2="600" y2="79" vector-effect="non-scaling-stroke" />
+                <line x1="0" y1="138" x2="600" y2="138" vector-effect="non-scaling-stroke" />
+              </g>
+              <path id="power-area" fill="url(#power-grad)" d="" />
+              <path id="power-line" fill="none" stroke="#f43f5e" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" d="" />
+              <line id="power-cursor" x1="0" y1="0" x2="0" y2="158" stroke="rgba(241,245,249,0.3)" stroke-width="1" vector-effect="non-scaling-stroke" visibility="hidden" />
+            </svg>
+            <div class="chart-tooltip" id="power-tooltip"></div>
+          </div>
+        </div>
+        <div class="chart-footer">
+          <span id="power-window-label">60-point rolling window (0/60)</span>
+          <div class="chart-stats tabular">
+            <span id="power-min">min —</span>
+            <span id="power-avg">avg —</span>
+            <span id="power-max">max —</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card chart-card">
+        <div class="panel-header" style="margin-bottom:4px">
+          <h2 class="panel-title">GPU Utilization &amp; Avg Latency</h2>
+          <div class="chart-legend">
+            <span class="legend-item">
+              <span class="swatch" style="background:var(--gpu)"></span>
+              <span>GPU %</span>
+            </span>
+            <span class="legend-item">
+              <span class="swatch" style="background:var(--cyan)"></span>
+              <span>Latency ms</span>
+            </span>
+          </div>
+        </div>
+        <div class="chart-wrap dual">
+          <div class="y-axis gpu-tint">
+            <span id="util-y-max">100%</span>
+            <span id="util-y-mid">50%</span>
+            <span>0%</span>
+          </div>
+          <div class="svg-stage" id="dual-stage">
+            <svg id="dual-svg" viewBox="0 0 600 158" preserveAspectRatio="none" aria-label="GPU utilization and latency history sparkline">
+              <defs>
+                <linearGradient id="util-grad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#f43f5e" stop-opacity="0.22" />
+                  <stop offset="100%" stop-color="#f43f5e" stop-opacity="0.01" />
+                </linearGradient>
+                <linearGradient id="lat-grad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22" />
+                  <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.01" />
+                </linearGradient>
+              </defs>
+              <g stroke="rgba(148,163,184,0.12)" stroke-width="1" stroke-dasharray="4 4">
+                <line x1="0" y1="20" x2="600" y2="20" vector-effect="non-scaling-stroke" />
+                <line x1="0" y1="79" x2="600" y2="79" vector-effect="non-scaling-stroke" />
+                <line x1="0" y1="138" x2="600" y2="138" vector-effect="non-scaling-stroke" />
+              </g>
+              <path id="util-area" fill="url(#util-grad)" d="" />
+              <path id="lat-area" fill="url(#lat-grad)" d="" />
+              <path id="util-line" fill="none" stroke="#f43f5e" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" d="" />
+              <path id="lat-line" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" d="" />
+              <line id="dual-cursor" x1="0" y1="0" x2="0" y2="158" stroke="rgba(241,245,249,0.3)" stroke-width="1" vector-effect="non-scaling-stroke" visibility="hidden" />
+            </svg>
+            <div class="chart-tooltip" id="dual-tooltip"></div>
+          </div>
+          <div class="y-axis right">
+            <span id="lat-y-max">5ms</span>
+            <span id="lat-y-mid">2.5ms</span>
+            <span>0ms</span>
+          </div>
+        </div>
+        <div class="chart-footer">
+          <span id="dual-window-label">60-point rolling window (0/60)</span>
+          <div class="chart-stats tabular">
+            <span id="util-stat" style="color:#fda4af">util —</span>
+            <span id="lat-stat" style="color:#7dd3fc">lat —</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Loaded Models & MLComputePlan Breakdown -->
+    <section class="card panel" aria-label="Loaded models and MLComputePlan audit">
+      <div class="panel-header">
+        <h2 class="panel-title">
+          Loaded Models &amp; <span class="mono" style="font-size:13px;color:#6ee7b7">MLComputePlan</span> Breakdown
+        </h2>
+        <div class="panel-meta">
+          <span class="legend-item"><span class="swatch" style="background:var(--ane)"></span>ANE</span>
+          <span class="legend-item"><span class="swatch" style="background:var(--amber)"></span>CPU fallback</span>
+          <span class="legend-item"><span class="swatch" style="background:var(--gpu)"></span>GPU</span>
+        </div>
+      </div>
+      <div class="models-grid" id="models-grid">
+        <div class="empty-state">Polling <span class="mono">/v1/models</span> and <span class="mono">/v1/ane/audit</span>…</div>
+      </div>
+    </section>
+
+    <!-- Interactive Playground -->
+    <section class="card panel" aria-label="Interactive search and rerank playground">
+      <div class="panel-header">
+        <h2 class="panel-title">Interactive Playground</h2>
+        <div class="tabs" role="tablist" aria-label="Playground modes">
+          <button type="button" class="tab-btn active" role="tab" aria-selected="true" aria-controls="pane-search" id="tab-search">
+            Hybrid Code Search
+          </button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" aria-controls="pane-rerank" id="tab-rerank">
+            Rerank Tester
+          </button>
+        </div>
+      </div>
+
+      <!-- Tab 1: Hybrid Code Search -->
+      <div class="tab-pane active" id="pane-search" role="tabpanel" aria-labelledby="tab-search">
+        <form id="search-form">
+          <div class="form-row">
+            <input
+              type="text"
+              class="input grow"
+              id="search-query"
+              placeholder="Search indexed codebase (e.g. MLComputePlan device classification or IOReport energy delta)…"
+              autocomplete="off"
+              required
+            />
+            <label class="toggle" title="Max results returned">
+              <span style="color:var(--muted);font-size:11.5px">top_k</span>
+              <input type="number" class="input num" id="search-topk" value="8" min="1" max="50" style="padding:3px 6px;border-radius:6px;width:58px" />
+            </label>
+            <label class="toggle" title="Run ANE cross-encoder reranking">
+              <input type="checkbox" id="search-rerank" checked />
+              <span>use_rerank</span>
+            </label>
+            <button type="submit" class="btn btn-primary" id="search-submit">Search</button>
+          </div>
+        </form>
+        <div class="status-line" id="search-status">
+          <span>Calls <span class="mono">POST /v1/search</span> on the same origin.</span>
+        </div>
+        <div class="hits-list" id="search-results"></div>
+      </div>
+
+      <!-- Tab 2: Rerank Tester -->
+      <div class="tab-pane" id="pane-rerank" role="tabpanel" aria-labelledby="tab-rerank">
+        <form id="rerank-form">
+          <div class="form-row">
+            <input
+              type="text"
+              class="input grow"
+              id="rerank-query"
+              placeholder="Enter query to score documents against…"
+              autocomplete="off"
+              required
+            />
+            <button type="button" class="btn" id="rerank-example-btn">Load example</button>
+            <button type="submit" class="btn btn-primary" id="rerank-submit">Rerank</button>
+          </div>
+          <div class="field">
+            <label for="rerank-docs">Candidate Documents (one per line)</label>
+            <textarea
+              class="textarea"
+              id="rerank-docs"
+              placeholder="Paste candidate passages or code snippets, one per line…"
+              required
+            ></textarea>
+          </div>
+        </form>
+        <div class="status-line" id="rerank-status">
+          <span>Calls <span class="mono">POST /v1/rerank</span> on the same origin.</span>
+        </div>
+        <div class="rerank-list" id="rerank-results"></div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <span>ANE-Sidecar Dashboard · 100% offline · zero external dependencies</span>
+      <span class="mono tabular">poll: 1500ms · window: 60 samples</span>
+    </footer>
+  </div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const POLL_INTERVAL_MS = 1500;
+      const MAX_POINTS = 60;
+
+      const state = {
+        paused: false,
+        inFlight: false,
+        timerId: null,
+        lastSuccessAt: null,
+        consecutiveErrors: 0,
+        health: null,
+        stats: null,
+        audit: null,
+        models: [],
+        history: {
+          power: [],   // number | null
+          util: [],    // number | null
+          latency: [], // number | null
+          labels: []   // string timestamp
+        }
+      };
+
+      const $ = (id) => document.getElementById(id);
+
+      const els = {
+        deviceBadge: $("device-badge"),
+        chipPill: $("chip-pill"),
+        computeTarget: $("compute-target-label"),
+        uptime: $("uptime-label"),
+        lastPoll: $("last-poll-label"),
+        gpuOpsPill: $("gpu-ops-pill"),
+        liveDot: $("live-dot"),
+        liveText: $("live-text"),
+        togglePollBtn: $("toggle-poll-btn"),
+        connAlert: $("conn-alert"),
+        connAlertMsg: $("conn-alert-msg"),
+
+        kpiPower: $("kpi-power"),
+        kpiPowerSub: $("kpi-power-sub"),
+        kpiGpuUtil: $("kpi-gpu-util"),
+        kpiGpuBar: $("kpi-gpu-bar"),
+        kpiGpuMem: $("kpi-gpu-mem"),
+        kpiAnePct: $("kpi-ane-pct"),
+        kpiAneSub: $("kpi-ane-sub"),
+        kpiRequests: $("kpi-requests"),
+        kpiRequestsSub: $("kpi-requests-sub"),
+        kpiTokens: $("kpi-tokens"),
+        kpiTokensSub: $("kpi-tokens-sub"),
+        kpiLatency: $("kpi-latency"),
+        kpiLatencySub: $("kpi-latency-sub"),
+
+        powerStage: $("power-stage"),
+        powerArea: $("power-area"),
+        powerLine: $("power-line"),
+        powerCursor: $("power-cursor"),
+        powerTooltip: $("power-tooltip"),
+        powerYMax: $("power-y-max"),
+        powerYMid: $("power-y-mid"),
+        powerLatest: $("power-latest-badge"),
+        powerWindow: $("power-window-label"),
+        powerMin: $("power-min"),
+        powerAvg: $("power-avg"),
+        powerMax: $("power-max"),
+
+        dualStage: $("dual-stage"),
+        utilArea: $("util-area"),
+        latArea: $("lat-area"),
+        utilLine: $("util-line"),
+        latLine: $("lat-line"),
+        dualCursor: $("dual-cursor"),
+        dualTooltip: $("dual-tooltip"),
+        utilYMax: $("util-y-max"),
+        utilYMid: $("util-y-mid"),
+        latYMax: $("lat-y-max"),
+        latYMid: $("lat-y-mid"),
+        dualWindow: $("dual-window-label"),
+        utilStat: $("util-stat"),
+        latStat: $("lat-stat"),
+
+        modelsGrid: $("models-grid"),
+
+        tabSearch: $("tab-search"),
+        tabRerank: $("tab-rerank"),
+        paneSearch: $("pane-search"),
+        paneRerank: $("pane-rerank"),
+
+        searchForm: $("search-form"),
+        searchQuery: $("search-query"),
+        searchTopK: $("search-topk"),
+        searchRerank: $("search-rerank"),
+        searchSubmit: $("search-submit"),
+        searchStatus: $("search-status"),
+        searchResults: $("search-results"),
+
+        rerankForm: $("rerank-form"),
+        rerankQuery: $("rerank-query"),
+        rerankDocs: $("rerank-docs"),
+        rerankExampleBtn: $("rerank-example-btn"),
+        rerankSubmit: $("rerank-submit"),
+        rerankStatus: $("rerank-status"),
+        rerankResults: $("rerank-results")
+      };
+
+      // Strict HTML escaping helper for defense-in-depth (in addition to textContent).
+      function escapeHtml(value) {
+        return String(value ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function isFiniteNum(v) {
+        return typeof v === "number" && Number.isFinite(v);
+      }
+
+      function clamp(n, min, max) {
+        return Math.min(max, Math.max(min, n));
+      }
+
+      function fmtInt(v) {
+        if (!isFiniteNum(v)) return "—";
+        return Math.round(v).toLocaleString("en-US");
+      }
+
+      function fmtPower(v) {
+        if (!isFiniteNum(v)) return "—";
+        return `${v.toFixed(2)} W`;
+      }
+
+      function fmtPct(v, digits = 1) {
+        if (!isFiniteNum(v)) return "—";
+        return `${v.toFixed(digits)}%`;
+      }
+
+      function fmtMs(v) {
+        if (!isFiniteNum(v)) return "—";
+        if (v > 0 && v < 0.05) return "< 0.1 ms";
+        return `${v.toFixed(v >= 100 ? 0 : 1)} ms`;
+      }
+
+      function fmtBytes(bytes) {
+        if (!isFiniteNum(bytes) || bytes < 0) return "—";
+        const gib = bytes / (1024 ** 3);
+        if (gib >= 1) return `${gib.toFixed(2)} GiB`;
+        const mib = bytes / (1024 ** 2);
+        if (mib >= 1) return `${mib.toFixed(0)} MiB`;
+        const kib = bytes / 1024;
+        return `${kib.toFixed(0)} KiB`;
+      }
+
+      function fmtUptime(secs) {
+        if (!isFiniteNum(secs) || secs < 0) return "—";
+        const s = Math.floor(secs);
+        const h = Math.floor(s / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        const rem = s % 60;
+        if (h > 0) return `${h}h ${m}m ${rem}s`;
+        if (m > 0) return `${m}m ${rem}s`;
+        return `${rem}s`;
+      }
+
+      function fmtClock(date) {
+        return date.toLocaleTimeString([], { hour12: false });
+      }
+
+      function setConnectionStatus(mode, text) {
+        els.liveDot.className = "dot " + (mode === "live" ? "live" : mode === "paused" ? "paused" : mode === "error" ? "error" : "");
+        els.liveText.textContent = text;
+      }
+
+      function pickGpu(health, stats) {
+        const h = (health && health.gpu) || {};
+        const s = (stats && stats.gpu) || {};
+        return {
+          device_util_pct: isFiniteNum(s.device_util_pct) ? s.device_util_pct : (isFiniteNum(h.device_util_pct) ? h.device_util_pct : null),
+          gpu_power_watts: isFiniteNum(s.gpu_power_watts) ? s.gpu_power_watts : (isFiniteNum(h.gpu_power_watts) ? h.gpu_power_watts : null),
+          in_use_memory_bytes: isFiniteNum(s.in_use_memory_bytes) ? s.in_use_memory_bytes : (isFiniteNum(h.in_use_memory_bytes) ? h.in_use_memory_bytes : null),
+          alloc_memory_bytes: isFiniteNum(s.alloc_memory_bytes) ? s.alloc_memory_bytes : (isFiniteNum(h.alloc_memory_bytes) ? h.alloc_memory_bytes : null)
+        };
+      }
+
+      async function fetchJson(url) {
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) {
+          throw new Error(`${url} returned HTTP ${res.status}`);
+        }
+        return res.json();
+      }
+
+      async function pollAll() {
+        if (state.paused || state.inFlight) return;
+        state.inFlight = true;
+
+        try {
+          const results = await Promise.allSettled([
+            fetchJson("/health"),
+            fetchJson("/v1/stats"),
+            fetchJson("/v1/ane/audit"),
+            fetchJson("/v1/models")
+          ]);
+
+          let anyOk = false;
+          const errors = [];
+
+          if (results[0].status === "fulfilled") {
+            state.health = results[0].value;
+            anyOk = true;
+          } else {
+            errors.push(results[0].reason?.message || "/health failed");
+          }
+
+          if (results[1].status === "fulfilled") {
+            state.stats = results[1].value;
+            anyOk = true;
+          } else {
+            errors.push(results[1].reason?.message || "/v1/stats failed");
+          }
+
+          if (results[2].status === "fulfilled") {
+            state.audit = results[2].value;
+            anyOk = true;
+          } else {
+            errors.push(results[2].reason?.message || "/v1/ane/audit failed");
+          }
+
+          if (results[3].status === "fulfilled") {
+            const payload = results[3].value;
+            state.models = Array.isArray(payload?.data) ? payload.data : [];
+            anyOk = true;
+          } else {
+            errors.push(results[3].reason?.message || "/v1/models failed");
+          }
+
+          if (anyOk) {
+            state.consecutiveErrors = 0;
+            state.lastSuccessAt = new Date();
+            const gpu = pickGpu(state.health, state.stats);
+            const avgLat = state.stats && isFiniteNum(state.stats.avg_latency_ms) ? state.stats.avg_latency_ms : null;
+
+            pushSample(gpu.gpu_power_watts, gpu.device_util_pct, avgLat, fmtClock(state.lastSuccessAt));
+            renderAll();
+
+            if (!state.paused) {
+              setConnectionStatus("live", "Live");
+            }
+            if (errors.length === 0) {
+              els.connAlert.classList.remove("show");
+            } else {
+              els.connAlertMsg.textContent = `Partial telemetry: ${errors.join(" · ")}`;
+              els.connAlert.classList.add("show");
+            }
+          } else {
+            state.consecutiveErrors += 1;
+            setConnectionStatus("error", "Offline");
+            els.connAlertMsg.textContent = errors.join(" · ") || "Unable to reach server";
+            els.connAlert.classList.add("show");
+          }
+        } finally {
+          state.inFlight = false;
+        }
+      }
+
+      function pushSample(power, util, latency, label) {
+        const h = state.history;
+        h.power.push(isFiniteNum(power) ? power : null);
+        h.util.push(isFiniteNum(util) ? util : null);
+        h.latency.push(isFiniteNum(latency) ? latency : null);
+        h.labels.push(label);
+
+        if (h.labels.length > MAX_POINTS) {
+          h.power.shift();
+          h.util.shift();
+          h.latency.shift();
+          h.labels.shift();
+        }
+      }
+
+      function renderChipPill(chip) {
+        if (!els.chipPill) return;
+        if (!chip || typeof chip !== "object") {
+          els.chipPill.textContent = "";
+          els.chipPill.removeAttribute("title");
+          els.chipPill.hidden = true;
+          return;
+        }
+
+        const parts = [];
+        if (typeof chip.chip_name === "string" && chip.chip_name.trim().length > 0) {
+          parts.push(chip.chip_name.trim());
+        }
+        if (isFiniteNum(chip.memory_gb) && chip.memory_gb > 0) {
+          parts.push(`${Math.round(chip.memory_gb)} GB`);
+        }
+        if (isFiniteNum(chip.ane_tops_estimate) && chip.ane_tops_estimate > 0) {
+          const tops = chip.ane_tops_estimate;
+          const topsStr = Math.abs(tops - Math.round(tops)) < 0.05
+            ? String(Math.round(tops))
+            : tops.toFixed(1);
+          parts.push(`~${topsStr} TOPS`);
+        }
+        if (isFiniteNum(chip.recommended_pool_size) && chip.recommended_pool_size > 0) {
+          parts.push(`pool=${Math.round(chip.recommended_pool_size)}`);
+        }
+
+        if (parts.length === 0) {
+          els.chipPill.textContent = "";
+          els.chipPill.removeAttribute("title");
+          els.chipPill.hidden = true;
+          return;
+        }
+
+        els.chipPill.textContent = parts.join(" · ");
+        const meta = [];
+        if (isFiniteNum(chip.cpu_cores) && chip.cpu_cores > 0) meta.push(`${Math.round(chip.cpu_cores)} CPU cores`);
+        if (typeof chip.macos_version === "string" && chip.macos_version.trim().length > 0) {
+          meta.push(`macOS ${chip.macos_version.trim()}`);
+        }
+        if (typeof chip.supports_multifunction === "boolean") {
+          meta.push(`multifunction: ${chip.supports_multifunction ? "yes" : "no"}`);
+        }
+        if (isFiniteNum(chip.recommended_batch_size) && chip.recommended_batch_size > 0) {
+          meta.push(`batch=${Math.round(chip.recommended_batch_size)}`);
+        }
+        els.chipPill.title = meta.length > 0
+          ? `Host profile: ${meta.join(" · ")}`
+          : "Detected Apple Silicon hardware profile";
+        els.chipPill.hidden = false;
+      }
+
+      function renderAll() {
+        const h = state.health || {};
+        const s = state.stats || {};
+        const gpu = pickGpu(h, s);
+
+        // Header meta
+        if (h.device) {
+          els.deviceBadge.textContent = h.device;
+        }
+        renderChipPill(h.chip || s.chip || null);
+        els.computeTarget.textContent = `target: ${h.compute_target || "—"}`;
+        const uptimeVal = isFiniteNum(s.uptime_secs) ? s.uptime_secs : h.uptime_secs;
+        els.uptime.textContent = `uptime: ${fmtUptime(uptimeVal)}`;
+        if (state.lastSuccessAt) {
+          els.lastPoll.textContent = `updated ${fmtClock(state.lastSuccessAt)}`;
+        }
+
+        // KPI 1: GPU Power
+        if (isFiniteNum(gpu.gpu_power_watts)) {
+          els.kpiPower.textContent = fmtPower(gpu.gpu_power_watts);
+          els.kpiPowerSub.textContent = "IOReport · no sudo";
+          els.powerLatest.textContent = fmtPower(gpu.gpu_power_watts);
+        } else {
+          els.kpiPower.textContent = "N/A";
+          els.kpiPowerSub.textContent = "IOReport unavailable (no sudo)";
+          els.powerLatest.textContent = "— W";
+        }
+
+        // KPI 2: GPU Util %
+        if (isFiniteNum(gpu.device_util_pct)) {
+          const pct = clamp(gpu.device_util_pct, 0, 100);
+          els.kpiGpuUtil.textContent = fmtPct(pct, 0);
+          els.kpiGpuBar.style.width = `${pct}%`;
+        } else {
+          els.kpiGpuUtil.textContent = "—";
+          els.kpiGpuBar.style.width = "0%";
+        }
+        els.kpiGpuMem.textContent = isFiniteNum(gpu.in_use_memory_bytes)
+          ? `mem: ${fmtBytes(gpu.in_use_memory_bytes)}`
+          : "mem: —";
+
+        // KPI 3 & Header verification pill: ANE Op Coverage
+        renderAuditSummary();
+
+        // KPI 4: Requests Served
+        els.kpiRequests.textContent = fmtInt(s.requests_served);
+        els.kpiRequestsSub.textContent = `embed ${fmtInt(s.embed_requests)} · rerank ${fmtInt(s.rerank_requests)}`;
+
+        // KPI 5: Tokens Processed
+        const embTok = isFiniteNum(s.total_tokens_embedded) ? s.total_tokens_embedded : 0;
+        const rrkTok = isFiniteNum(s.total_tokens_reranked) ? s.total_tokens_reranked : 0;
+        const hasTok = isFiniteNum(s.total_tokens_embedded) || isFiniteNum(s.total_tokens_reranked);
+        els.kpiTokens.textContent = hasTok ? fmtInt(embTok + rrkTok) : "—";
+        els.kpiTokensSub.textContent = `embed ${fmtInt(s.total_tokens_embedded)} · rerank ${fmtInt(s.total_tokens_reranked)}`;
+
+        // KPI 6: Avg Latency
+        els.kpiLatency.textContent = fmtMs(s.avg_latency_ms);
+        els.kpiLatencySub.textContent = s.requests_served > 0 ? "server mean" : "no inference requests yet";
+
+        // Charts & Models
+        renderCharts();
+        renderModels();
+      }
+
+      function getAuditReports() {
+        const audit = state.audit || {};
+        const reports = [];
+        if (audit.embedder) reports.push({ role: "embedding", report: audit.embedder });
+        if (audit.reranker) reports.push({ role: "reranker", report: audit.reranker });
+        return reports;
+      }
+
+      function renderAuditSummary() {
+        const reports = getAuditReports();
+        if (!state.audit) {
+          els.kpiAnePct.textContent = "—";
+          els.kpiAneSub.textContent = "awaiting MLComputePlan";
+          els.gpuOpsPill.className = "pill pill-verify";
+          els.gpuOpsPill.textContent = "AUDIT PENDING";
+          return;
+        }
+
+        if (reports.length === 0) {
+          els.kpiAnePct.textContent = "—";
+          els.kpiAneSub.textContent = "no models loaded";
+          els.gpuOpsPill.className = "pill pill-verify";
+          els.gpuOpsPill.textContent = "NO MODELS";
+          return;
+        }
+
+        let totalOps = 0;
+        let totalAneOps = 0;
+        let totalGpuOps = 0;
+        const parts = [];
+
+        for (const item of reports) {
+          const r = item.report;
+          totalOps += isFiniteNum(r.total_ops) ? r.total_ops : 0;
+          totalAneOps += isFiniteNum(r.ane_ops) ? r.ane_ops : 0;
+          totalGpuOps += isFiniteNum(r.gpu_ops) ? r.gpu_ops : 0;
+          const shortRole = item.role === "embedding" ? "emb" : "rrk";
+          parts.push(`${shortRole} ${fmtPct(r.ane_op_pct, 1)}`);
+        }
+
+        const weightedPct = totalOps > 0 ? (totalAneOps * 100) / totalOps : reports[0].report.ane_op_pct;
+        els.kpiAnePct.textContent = fmtPct(weightedPct, 1);
+        els.kpiAneSub.textContent = `${parts.join(" · ")} · gpu_ops: ${totalGpuOps}`;
+
+        if (totalGpuOps === 0) {
+          els.gpuOpsPill.className = "pill pill-verify pill-ane";
+          els.gpuOpsPill.textContent = "0 GPU OPS";
+        } else {
+          els.gpuOpsPill.className = "pill pill-verify pill-amber";
+          els.gpuOpsPill.textContent = `${totalGpuOps} GPU OPS`;
+        }
+      }
+
+      function buildSeriesPaths(values, maxVal, width = 600, height = 158, padTop = 20, padBottom = 20) {
+        const usableH = height - padTop - padBottom;
+        const n = values.length;
+        const pts = [];
+
+        for (let i = 0; i < n; i++) {
+          const v = values[i];
+          if (!isFiniteNum(v)) continue;
+          const x = n === 1 ? width : (i / (MAX_POINTS - 1)) * width;
+          const norm = maxVal > 0 ? clamp(v / maxVal, 0, 1) : 0;
+          const y = padTop + (1 - norm) * usableH;
+          pts.push({ x, y, i, v });
+        }
+
+        if (pts.length === 0) {
+          return { line: "", area: "", pts: [] };
+        }
+
+        // Right-align when fewer than MAX_POINTS have been collected
+        const offsetX = n < MAX_POINTS ? width - ((n - 1) / (MAX_POINTS - 1)) * width : 0;
+        const shifted = pts.map((p) => ({
+          x: n === 1 ? width : p.x + offsetX,
+          y: p.y,
+          i: p.i,
+          v: p.v
+        }));
+
+        if (shifted.length === 1) {
+          const p = shifted[0];
+          const y0 = height - padBottom;
+          const line = `M 0 ${p.y.toFixed(1)} L ${width} ${p.y.toFixed(1)}`;
+          const area = `${line} L ${width} ${y0} L 0 ${y0} Z`;
+          return { line, area, pts: shifted };
+        }
+
+        let line = `M ${shifted[0].x.toFixed(1)} ${shifted[0].y.toFixed(1)}`;
+        for (let k = 1; k < shifted.length; k++) {
+          line += ` L ${shifted[k].x.toFixed(1)} ${shifted[k].y.toFixed(1)}`;
+        }
+        const baselineY = height - padBottom;
+        const firstX = shifted[0].x.toFixed(1);
+        const lastX = shifted[shifted.length - 1].x.toFixed(1);
+        const area = `${line} L ${lastX} ${baselineY} L ${firstX} ${baselineY} Z`;
+        return { line, area, pts: shifted };
+      }
+
+      function computeNiceMax(values, floor, step) {
+        let max = floor;
+        for (const v of values) {
+          if (isFiniteNum(v) && v > max) max = v;
+        }
+        if (max === floor) return floor;
+        const padded = max * 1.18;
+        return Math.ceil(padded / step) * step;
+      }
+
+      function statsOf(values) {
+        const nums = values.filter(isFiniteNum);
+        if (nums.length === 0) return null;
+        let min = nums[0];
+        let max = nums[0];
+        let sum = 0;
+        for (const v of nums) {
+          if (v < min) min = v;
+          if (v > max) max = v;
+          sum += v;
+        }
+        return { min, max, avg: sum / nums.length, last: nums[nums.length - 1] };
+      }
+
+      function renderCharts() {
+        const count = state.history.labels.length;
+        els.powerWindow.textContent = `60-point rolling window (${count}/${MAX_POINTS})`;
+        els.dualWindow.textContent = `60-point rolling window (${count}/${MAX_POINTS})`;
+
+        // Power chart
+        const pMax = computeNiceMax(state.history.power, 1.0, 0.5);
+        els.powerYMax.textContent = `${pMax.toFixed(1)}W`;
+        els.powerYMid.textContent = `${(pMax / 2).toFixed(1)}W`;
+        const pPaths = buildSeriesPaths(state.history.power, pMax);
+        els.powerLine.setAttribute("d", pPaths.line);
+        els.powerArea.setAttribute("d", pPaths.area);
+        const pStats = statsOf(state.history.power);
+        if (pStats) {
+          els.powerMin.textContent = `min ${pStats.min.toFixed(2)}W`;
+          els.powerAvg.textContent = `avg ${pStats.avg.toFixed(2)}W`;
+          els.powerMax.textContent = `max ${pStats.max.toFixed(2)}W`;
+        } else {
+          els.powerMin.textContent = "min —";
+          els.powerAvg.textContent = "avg —";
+          els.powerMax.textContent = "max —";
+        }
+
+        // Dual chart: GPU util % (fixed 0..100%) + Avg latency (ms)
+        const uMax = 100;
+        const lMax = computeNiceMax(state.history.latency, 5, 5);
+        els.utilYMax.textContent = `${uMax}%`;
+        els.utilYMid.textContent = `${uMax / 2}%`;
+        els.latYMax.textContent = `${lMax}ms`;
+        els.latYMid.textContent = `${(lMax / 2).toFixed(lMax % 2 === 0 ? 0 : 1)}ms`;
+
+        const uPaths = buildSeriesPaths(state.history.util, uMax);
+        const lPaths = buildSeriesPaths(state.history.latency, lMax);
+        els.utilLine.setAttribute("d", uPaths.line);
+        els.utilArea.setAttribute("d", uPaths.area);
+        els.latLine.setAttribute("d", lPaths.line);
+        els.latArea.setAttribute("d", lPaths.area);
+
+        const uStats = statsOf(state.history.util);
+        const lStats = statsOf(state.history.latency);
+        els.utilStat.textContent = uStats ? `util ${uStats.last.toFixed(0)}% (avg ${uStats.avg.toFixed(0)}%)` : "util —";
+        els.latStat.textContent = lStats ? `lat ${fmtMs(lStats.last)} (max ${fmtMs(lStats.max)})` : "lat —";
+      }
+
+      function wireChartHover(stage, cursor, tooltip, formatter) {
+        stage.addEventListener("mousemove", (evt) => {
+          const n = state.history.labels.length;
+          if (n === 0) return;
+          const rect = stage.getBoundingClientRect();
+          const relX = clamp((evt.clientX - rect.left) / Math.max(rect.width, 1), 0, 1);
+          const slot = Math.round(relX * (MAX_POINTS - 1));
+          const offset = MAX_POINTS - n;
+          const idx = slot - offset;
+          if (idx < 0 || idx >= n) {
+            cursor.setAttribute("visibility", "hidden");
+            tooltip.classList.remove("visible");
+            return;
+          }
+          const svgX = (slot / (MAX_POINTS - 1)) * 600;
+          cursor.setAttribute("x1", svgX.toFixed(1));
+          cursor.setAttribute("x2", svgX.toFixed(1));
+          cursor.setAttribute("visibility", "visible");
+          tooltip.textContent = formatter(idx);
+          tooltip.classList.add("visible");
+        });
+        stage.addEventListener("mouseleave", () => {
+          cursor.setAttribute("visibility", "hidden");
+          tooltip.classList.remove("visible");
+        });
+      }
+
+      function renderModels() {
+        const grid = els.modelsGrid;
+        const models = Array.isArray(state.models) ? state.models : [];
+        const audit = state.audit || {};
+
+        const entries = [];
+        const seenKind = new Set();
+
+        for (const m of models) {
+          const kind = m.kind || "model";
+          seenKind.add(kind);
+          const report = kind === "embedding" ? audit.embedder : kind === "reranker" ? audit.reranker : null;
+          entries.push({ id: m.id || kind, kind, report });
+        }
+        if (!seenKind.has("embedding") && audit.embedder) {
+          entries.push({ id: (state.health && state.health.embed_model) || "embedder", kind: "embedding", report: audit.embedder });
+        }
+        if (!seenKind.has("reranker") && audit.reranker) {
+          entries.push({ id: (state.health && state.health.rerank_model) || "reranker", kind: "reranker", report: audit.reranker });
+        }
+
+        if (entries.length === 0) {
+          grid.innerHTML = `<div class="empty-state">No models are currently loaded.</div>`;
+          return;
+        }
+
+        // Preserve open/closed state of <details> across 1.5s re-renders.
+        const openStates = new Set();
+        grid.querySelectorAll("details.fallbacks[open]").forEach((d) => {
+          if (d.dataset.key) openStates.add(d.dataset.key);
+        });
+
+        const html = entries.map((entry) => {
+          const r = entry.report;
+          const kindPillClass = entry.kind === "embedding" ? "pill-cyan" : "pill-ane";
+          const safeId = escapeHtml(entry.id);
+          const safeKind = escapeHtml(entry.kind);
+
+          if (!r) {
+            return `
+              <article class="model-card">
+                <div class="model-head">
+                  <div>
+                    <div class="model-id">${safeId}</div>
+                    <div class="model-sub">MLComputePlan audit pending or unavailable</div>
+                  </div>
+                  <span class="pill ${kindPillClass}">${safeKind}</span>
+                </div>
+              </article>
+            `;
+          }
+
+          const anePct = clamp(isFiniteNum(r.ane_op_pct) ? r.ane_op_pct : 0, 0, 100);
+          const cpuPct = clamp(isFiniteNum(r.cpu_op_pct) ? r.cpu_op_pct : 0, 0, 100);
+          const gpuPct = clamp(isFiniteNum(r.gpu_op_pct) ? r.gpu_op_pct : 0, 0, 100);
+          const gpuOps = isFiniteNum(r.gpu_ops) ? r.gpu_ops : 0;
+          const fallbacks = Array.isArray(r.top_cpu_fallback_ops) ? r.top_cpu_fallback_ops : [];
+          const detailsKey = `${entry.kind}:${entry.id}`;
+          const isOpen = openStates.has(detailsKey) ? " open" : "";
+
+          const fallbackBody = fallbacks.length > 0
+            ? `<ul class="fallback-list">${fallbacks.map((op) => `<li>${escapeHtml(op)}</li>`).join("")}</ul>`
+            : `<div style="margin-top:8px;font-size:11.5px;color:#6ee7b7">No CPU fallback ops reported.</div>`;
+
+          return `
+            <article class="model-card">
+              <div class="model-head">
+                <div>
+                  <div class="model-id">${safeId}</div>
+                  <div class="model-sub">
+                    target: <span class="mono">${escapeHtml(r.compute_target || "—")}</span> ·
+                    ANE cost: <span class="mono" style="color:#6ee7b7">${escapeHtml(fmtPct(r.ane_cost_pct, 1))}</span>
+                  </div>
+                </div>
+                <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                  <span class="pill ${kindPillClass}">${safeKind}</span>
+                  <span class="pill ${gpuOps === 0 ? "pill-ane" : "pill-amber"} mono" style="font-size:10.5px">
+                    ${gpuOps} GPU ops
+                  </span>
+                </div>
+              </div>
+
+              <div>
+                <div class="stack-bar" role="img" aria-label="ANE ${anePct.toFixed(1)}%, CPU ${cpuPct.toFixed(1)}%, GPU ${gpuPct.toFixed(1)}%">
+                  <div class="seg seg-ane" style="width:${anePct.toFixed(2)}%" title="ANE ${anePct.toFixed(2)}%"></div>
+                  <div class="seg seg-cpu" style="width:${cpuPct.toFixed(2)}%" title="CPU ${cpuPct.toFixed(2)}%"></div>
+                  <div class="seg seg-gpu" style="width:${gpuPct.toFixed(2)}%" title="GPU ${gpuPct.toFixed(2)}%"></div>
+                </div>
+              </div>
+
+              <div class="model-metrics tabular">
+                <div class="metric-chip">
+                  <span class="k">ANE ops</span>
+                  <span class="v" style="color:#6ee7b7">${escapeHtml(fmtPct(r.ane_op_pct, 1))} (${escapeHtml(fmtInt(r.ane_ops))})</span>
+                </div>
+                <div class="metric-chip">
+                  <span class="k">CPU ops</span>
+                  <span class="v" style="color:#fcd34d">${escapeHtml(fmtPct(r.cpu_op_pct, 1))} (${escapeHtml(fmtInt(r.cpu_ops))})</span>
+                </div>
+                <div class="metric-chip">
+                  <span class="k">GPU ops</span>
+                  <span class="v" style="color:${gpuOps === 0 ? "#6ee7b7" : "#fda4af"}">${escapeHtml(fmtPct(r.gpu_op_pct, 1))} (${escapeHtml(fmtInt(gpuOps))})</span>
+                </div>
+              </div>
+
+              ${r.preferred_device_summary ? `<div class="summary-line">${escapeHtml(r.preferred_device_summary)}</div>` : ""}
+
+              <details class="fallbacks" data-key="${escapeHtml(detailsKey)}"${isOpen}>
+                <summary>
+                  <span>Top CPU fallback ops (${fallbacks.length})</span>
+                  <span class="chev" aria-hidden="true">▶</span>
+                </summary>
+                ${fallbackBody}
+              </details>
+            </article>
+          `;
+        }).join("");
+
+        grid.innerHTML = html;
+      }
+
+      // Polling controls
+      function startPolling() {
+        stopPolling();
+        state.timerId = window.setInterval(pollAll, POLL_INTERVAL_MS);
+      }
+
+      function stopPolling() {
+        if (state.timerId !== null) {
+          window.clearInterval(state.timerId);
+          state.timerId = null;
+        }
+      }
+
+      els.togglePollBtn.addEventListener("click", () => {
+        state.paused = !state.paused;
+        els.togglePollBtn.textContent = state.paused ? "Resume" : "Pause";
+        els.togglePollBtn.setAttribute("aria-pressed", String(state.paused));
+        if (state.paused) {
+          stopPolling();
+          setConnectionStatus("paused", "Paused");
+        } else {
+          setConnectionStatus("live", "Resuming…");
+          pollAll();
+          startPolling();
+        }
+      });
+
+      // Tabs
+      function switchTab(mode) {
+        const isSearch = mode === "search";
+        els.tabSearch.classList.toggle("active", isSearch);
+        els.tabSearch.setAttribute("aria-selected", String(isSearch));
+        els.paneSearch.classList.toggle("active", isSearch);
+
+        els.tabRerank.classList.toggle("active", !isSearch);
+        els.tabRerank.setAttribute("aria-selected", String(!isSearch));
+        els.paneRerank.classList.toggle("active", !isSearch);
+      }
+
+      els.tabSearch.addEventListener("click", () => switchTab("search"));
+      els.tabRerank.addEventListener("click", () => switchTab("rerank"));
+
+      // Safe status helper
+      function setStatus(el, text, kind = "") {
+        el.className = "status-line" + (kind ? " " + kind : "");
+        el.textContent = text;
+      }
+
+      // Hybrid Code Search
+      els.searchForm.addEventListener("submit", async (evt) => {
+        evt.preventDefault();
+        const query = els.searchQuery.value.trim();
+        if (!query) return;
+
+        const topK = clamp(parseInt(els.searchTopK.value, 10) || 8, 1, 50);
+        els.searchTopK.value = String(topK);
+        const useRerank = els.searchRerank.checked;
+
+        els.searchSubmit.disabled = true;
+        els.searchSubmit.textContent = "Searching…";
+        setStatus(els.searchStatus, `Querying /v1/search (top_k=${topK}, use_rerank=${useRerank})…`);
+        els.searchResults.replaceChildren();
+
+        const t0 = performance.now();
+        try {
+          const res = await fetch("/v1/search", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ query, top_k: topK, use_rerank: useRerank })
+          });
+          const elapsed = performance.now() - t0;
+          const payload = await res.json().catch(() => null);
+
+          if (!res.ok) {
+            const msg = payload?.error?.message || payload?.message || `HTTP ${res.status}`;
+            throw new Error(msg);
+          }
+
+          const hits = Array.isArray(payload)
+            ? payload
+            : Array.isArray(payload?.hits)
+              ? payload.hits
+              : Array.isArray(payload?.results)
+                ? payload.results
+                : [];
+
+          const serverMs = isFiniteNum(payload?.elapsed_ms) ? ` · server ${fmtMs(payload.elapsed_ms)}` : "";
+          setStatus(
+            els.searchStatus,
+            `${hits.length} hit${hits.length === 1 ? "" : "s"} in ${fmtMs(elapsed)}${serverMs}`,
+            "ok"
+          );
+
+          if (hits.length === 0) {
+            const empty = document.createElement("div");
+            empty.className = "empty-state";
+            empty.textContent = "No matching chunks found for this query.";
+            els.searchResults.appendChild(empty);
+            return;
+          }
+
+          renderSearchHits(hits);
+        } catch (err) {
+          setStatus(els.searchStatus, `Search error: ${err?.message || String(err)}`, "err");
+        } finally {
+          els.searchSubmit.disabled = false;
+          els.searchSubmit.textContent = "Search";
+        }
+      });
+
+      function renderSearchHits(hits) {
+        const frag = document.createDocumentFragment();
+
+        hits.forEach((hit, idx) => {
+          const card = document.createElement("article");
+          card.className = "hit-card";
+
+          const head = document.createElement("div");
+          head.className = "hit-head";
+
+          const loc = document.createElement("div");
+          loc.className = "hit-loc";
+
+          const rank = document.createElement("span");
+          rank.className = "rank-badge";
+          rank.textContent = `#${idx + 1}`;
+          loc.appendChild(rank);
+
+          const path = document.createElement("span");
+          path.className = "hit-path";
+          const filePath = hit.file_path ?? "unknown";
+          const sLine = hit.start_line ?? "?";
+          const eLine = hit.end_line ?? sLine;
+          path.textContent = `${filePath}:${sLine}-${eLine}`;
+          loc.appendChild(path);
+
+          if (hit.language) {
+            const lang = document.createElement("span");
+            lang.className = "pill";
+            lang.style.padding = "2px 8px";
+            lang.style.fontSize = "10.5px";
+            lang.textContent = String(hit.language);
+            loc.appendChild(lang);
+          }
+
+          const scores = document.createElement("div");
+          scores.className = "score-group tabular";
+
+          const addBadge = (cls, label, val, digits = 3) => {
+            if (!isFiniteNum(val)) return;
+            const b = document.createElement("span");
+            b.className = `score-badge ${cls}`;
+            b.textContent = `${label} ${val.toFixed(digits)}`;
+            scores.appendChild(b);
+          };
+
+          addBadge("main", "score", hit.score, 4);
+          addBadge("vec", "vec", hit.vector_score, 3);
+          addBadge("bm25", "bm25", hit.bm25_score, 2);
+          addBadge("rerank", "rerank", hit.rerank_score, 3);
+
+          const copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "btn btn-ghost";
+          copyBtn.textContent = "Copy";
+          copyBtn.addEventListener("click", async () => {
+            try {
+              await navigator.clipboard.writeText(String(hit.snippet ?? ""));
+              copyBtn.textContent = "Copied";
+              window.setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
+            } catch {
+              copyBtn.textContent = "Failed";
+              window.setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
+            }
+          });
+          scores.appendChild(copyBtn);
+
+          head.appendChild(loc);
+          head.appendChild(scores);
+
+          const pre = document.createElement("pre");
+          pre.className = "hit-code";
+          const code = document.createElement("code");
+          // Strictly use textContent to prevent any XSS from indexed code snippets.
+          code.textContent = String(hit.snippet ?? "");
+          pre.appendChild(code);
+
+          card.appendChild(head);
+          card.appendChild(pre);
+          frag.appendChild(card);
+        });
+
+        els.searchResults.appendChild(frag);
+      }
+
+      // Rerank example loader
+      els.rerankExampleBtn.addEventListener("click", () => {
+        els.rerankQuery.value = "How does ane-sidecar measure GPU power without sudo on Apple Silicon?";
+        els.rerankDocs.value = [
+          "The SQLite index uses FTS5 unicode61 tokenization and caches L2-normalized embedding vectors in memory.",
+          "PowerSampler dynamically loads /usr/lib/libIOReport.dylib and computes delta GPU Energy joules divided by elapsed seconds with zero root privileges.",
+          "The OpenAI-compatible HTTP server exposes /v1/embeddings and /v1/rerank with permissive CORS enabled.",
+          "MLComputePlan walks MLProgram operations to count ANE, CPU, and GPU device assignments and estimated cost percentages."
+        ].join("\n");
+      });
+
+      // Rerank Tester
+      els.rerankForm.addEventListener("submit", async (evt) => {
+        evt.preventDefault();
+        const query = els.rerankQuery.value.trim();
+        const documents = els.rerankDocs.value
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0);
+
+        if (!query || documents.length === 0) {
+          setStatus(els.rerankStatus, "Provide a query and at least one non-empty document line.", "err");
+          return;
+        }
+
+        els.rerankSubmit.disabled = true;
+        els.rerankSubmit.textContent = "Reranking…";
+        setStatus(els.rerankStatus, `Scoring ${documents.length} document${documents.length === 1 ? "" : "s"} via /v1/rerank…`);
+        els.rerankResults.replaceChildren();
+
+        const t0 = performance.now();
+        try {
+          const res = await fetch("/v1/rerank", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ query, documents, return_documents: true })
+          });
+          const elapsed = performance.now() - t0;
+          const payload = await res.json().catch(() => null);
+
+          if (!res.ok) {
+            const msg = payload?.error?.message || payload?.message || `HTTP ${res.status}`;
+            throw new Error(msg);
+          }
+
+          const results = Array.isArray(payload?.results) ? [...payload.results] : [];
+          results.sort((a, b) => (b.relevance_score ?? 0) - (a.relevance_score ?? 0));
+
+          const tokens = payload?.usage?.total_tokens;
+          const tokStr = isFiniteNum(tokens) ? ` · ${fmtInt(tokens)} tokens` : "";
+          const modelStr = payload?.model ? ` · ${payload.model}` : "";
+          setStatus(
+            els.rerankStatus,
+            `Ranked ${results.length} doc${results.length === 1 ? "" : "s"} in ${fmtMs(elapsed)}${tokStr}${modelStr}`,
+            "ok"
+          );
+
+          if (results.length === 0) {
+            const empty = document.createElement("div");
+            empty.className = "empty-state";
+            empty.textContent = "Server returned zero reranked results.";
+            els.rerankResults.appendChild(empty);
+            return;
+          }
+
+          renderRerankResults(results, documents);
+        } catch (err) {
+          setStatus(els.rerankStatus, `Rerank error: ${err?.message || String(err)}`, "err");
+        } finally {
+          els.rerankSubmit.disabled = false;
+          els.rerankSubmit.textContent = "Rerank";
+        }
+      });
+
+      function renderRerankResults(results, originalDocs) {
+        const scores = results.map((r) => (isFiniteNum(r.relevance_score) ? r.relevance_score : 0));
+        const allUnit = scores.every((s) => s >= 0 && s <= 1);
+        const minS = Math.min(...scores);
+        const maxS = Math.max(...scores);
+        const span = maxS - minS;
+
+        const frag = document.createDocumentFragment();
+        results.forEach((item, rankIdx) => {
+          const score = isFiniteNum(item.relevance_score) ? item.relevance_score : 0;
+          const widthPct = allUnit
+            ? clamp(score * 100, 0, 100)
+            : span > 0
+              ? clamp(((score - minS) / span) * 100, 4, 100)
+              : 50;
+
+          const card = document.createElement("article");
+          card.className = "rerank-item";
+
+          const top = document.createElement("div");
+          top.className = "rerank-top tabular";
+
+          const left = document.createElement("div");
+          left.style.display = "flex";
+          left.style.alignItems = "center";
+          left.style.gap = "8px";
+
+          const rank = document.createElement("span");
+          rank.className = "rank-badge";
+          rank.textContent = `#${rankIdx + 1}`;
+          left.appendChild(rank);
+
+          const orig = document.createElement("span");
+          orig.className = "mono";
+          orig.style.fontSize = "11px";
+          orig.style.color = "var(--muted)";
+          orig.textContent = `doc[${item.index ?? "?"}]`;
+          left.appendChild(orig);
+
+          const scoreEl = document.createElement("span");
+          scoreEl.className = "score-badge main";
+          scoreEl.textContent = `relevance ${score.toFixed(4)}`;
+
+          top.appendChild(left);
+          top.appendChild(scoreEl);
+
+          const track = document.createElement("div");
+          track.className = "rerank-bar-track";
+          const fill = document.createElement("div");
+          fill.className = "rerank-bar-fill";
+          fill.style.width = `${widthPct.toFixed(1)}%`;
+          track.appendChild(fill);
+
+          const doc = document.createElement("div");
+          doc.className = "rerank-doc";
+          const docText = item?.document?.text ?? (isFiniteNum(item.index) ? originalDocs[item.index] : "") ?? "";
+          doc.textContent = String(docText);
+
+          card.appendChild(top);
+          card.appendChild(track);
+          card.appendChild(doc);
+          frag.appendChild(card);
+        });
+
+        els.rerankResults.appendChild(frag);
+      }
+
+      // Hover tooltips for sparklines
+      wireChartHover(els.powerStage, els.powerCursor, els.powerTooltip, (i) => {
+        const ts = state.history.labels[i];
+        const p = state.history.power[i];
+        return `${ts} · ${isFiniteNum(p) ? p.toFixed(2) + " W" : "N/A"}`;
+      });
+
+      wireChartHover(els.dualStage, els.dualCursor, els.dualTooltip, (i) => {
+        const ts = state.history.labels[i];
+        const u = state.history.util[i];
+        const l = state.history.latency[i];
+        return `${ts} · GPU ${isFiniteNum(u) ? u.toFixed(0) + "%" : "—"} · ${isFiniteNum(l) ? fmtMs(l) : "—"}`;
+      });
+
+      // Boot
+      pollAll();
+      startPolling();
+    })();
+  </script>
+</body>
+</html>

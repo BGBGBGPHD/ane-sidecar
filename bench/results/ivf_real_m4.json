@@ -1,0 +1,69 @@
+{
+  "benchmark": "real_code_embedding_manifold_ivf_flat",
+  "source_corpus": "real unmodified Python stdlib/site-packages chunks embedded with bge-small-en-v1.5-ane4d",
+  "num_vectors": 49900,
+  "dim": 384,
+  "num_lists": 256,
+  "queries": 100,
+  "build_secs": 0.57,
+  "ivf_file_mb": 37.3,
+  "exact_baseline_p50_ms": 8.594,
+  "probes": [
+    {
+      "nprobe": 8,
+      "avg_ms": 0.122,
+      "p50_ms": 0.098,
+      "p95_ms": 0.265,
+      "p99_ms": 0.368,
+      "recall_at_10": 0.989
+    },
+    {
+      "nprobe": 16,
+      "avg_ms": 0.201,
+      "p50_ms": 0.197,
+      "p95_ms": 0.253,
+      "p99_ms": 0.265,
+      "recall_at_10": 0.995
+    },
+    {
+      "nprobe": 24,
+      "avg_ms": 0.329,
+      "p50_ms": 0.3,
+      "p95_ms": 0.432,
+      "p99_ms": 0.481,
+      "recall_at_10": 0.999
+    },
+    {
+      "nprobe": 32,
+      "avg_ms": 0.487,
+      "p50_ms": 0.44,
+      "p95_ms": 0.743,
+      "p99_ms": 0.964,
+      "recall_at_10": 0.999
+    },
+    {
+      "nprobe": 48,
+      "avg_ms": 0.646,
+      "p50_ms": 0.614,
+      "p95_ms": 0.918,
+      "p99_ms": 1.039,
+      "recall_at_10": 0.999
+    },
+    {
+      "nprobe": 64,
+      "avg_ms": 0.806,
+      "p50_ms": 0.782,
+      "p95_ms": 0.947,
+      "p99_ms": 1.271,
+      "recall_at_10": 0.999
+    }
+  ],
+  "live_write_check": {
+    "db_vectors": 1999,
+    "ivf_exists_immediately_after_delete": true,
+    "search_during_stale_ms": 0.631,
+    "deleted_row_reappeared": false,
+    "bg_rebuild_completed": true,
+    "rebuilt_generation_matches_db": true
+  }
+}

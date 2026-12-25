@@ -1,0 +1,89 @@
+{
+  "benchmark": "chunker_size_ab_real_crates",
+  "corpus": "ane-sidecar/crates (32 .rs files, tests/examples excluded)",
+  "embed_model": "bge-small-en-v1.5-ane4d",
+  "rerank_model": "ms-marco-minilm-l6-ane4d",
+  "results": [
+    {
+      "tier": "baseline_1400",
+      "soft_min_chars": 900,
+      "max_chars": 1400,
+      "chunks": 979,
+      "db_size_mb": 3.84,
+      "est_f32_cache_mb": 1.43,
+      "index_wall_secs": 25.57,
+      "chunks_per_sec_wall": 38.3,
+      "stage_timings_ms": {},
+      "token_len_p50": 338.0,
+      "token_len_p95": 479.0,
+      "token_len_max": 512,
+      "pct_le_128": 0.8,
+      "pct_le_256": 15.7,
+      "pct_gt_256": 84.3,
+      "track_c_no_rerank": {
+        "ndcg_at_10": 0.8718,
+        "mrr_at_10": 0.925,
+        "recall_at_10": 0.875
+      },
+      "track_c_hybrid_4d_rerank": {
+        "ndcg_at_10": 0.8718,
+        "mrr_at_10": 0.925,
+        "recall_at_10": 0.875
+      }
+    },
+    {
+      "tier": "balanced_820",
+      "soft_min_chars": 600,
+      "max_chars": 820,
+      "chunks": 1561,
+      "db_size_mb": 4.66,
+      "est_f32_cache_mb": 2.29,
+      "index_wall_secs": 15.32,
+      "chunks_per_sec_wall": 101.9,
+      "stage_timings_ms": {},
+      "token_len_p50": 210.0,
+      "token_len_p95": 298.0,
+      "token_len_max": 375,
+      "pct_le_128": 6.5,
+      "pct_le_256": 80.8,
+      "pct_gt_256": 19.2,
+      "track_c_no_rerank": {
+        "ndcg_at_10": 0.8818,
+        "mrr_at_10": 0.925,
+        "recall_at_10": 0.9
+      },
+      "track_c_hybrid_4d_rerank": {
+        "ndcg_at_10": 0.8818,
+        "mrr_at_10": 0.925,
+        "recall_at_10": 0.9
+      }
+    },
+    {
+      "tier": "aggressive_460",
+      "soft_min_chars": 360,
+      "max_chars": 460,
+      "chunks": 2677,
+      "db_size_mb": 5.21,
+      "est_f32_cache_mb": 3.92,
+      "index_wall_secs": 15.27,
+      "chunks_per_sec_wall": 175.3,
+      "stage_timings_ms": {},
+      "token_len_p50": 124.0,
+      "token_len_p95": 175.0,
+      "token_len_max": 236,
+      "pct_le_128": 55.7,
+      "pct_le_256": 100.0,
+      "pct_gt_256": 0.0,
+      "track_c_no_rerank": {
+        "ndcg_at_10": 0.8519,
+        "mrr_at_10": 0.8917,
+        "recall_at_10": 0.875
+      },
+      "track_c_hybrid_4d_rerank": {
+        "ndcg_at_10": 0.8519,
+        "mrr_at_10": 0.8917,
+        "recall_at_10": 0.875
+      }
+    }
+  ]
+}

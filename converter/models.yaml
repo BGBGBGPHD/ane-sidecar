@@ -1,0 +1,81 @@
+presets:
+  bge-small-en-v1.5:
+    hf_id: BAAI/bge-small-en-v1.5
+    kind: embedding
+    pooling: cls
+    normalize: true
+    buckets: [64, 128, 256, 512]
+    dim: 384
+    max_length: 512
+    query_prefix: "Represent this sentence for searching relevant passages: "
+
+  bge-small-en-v1.5-int8:
+    hf_id: BAAI/bge-small-en-v1.5
+    kind: embedding
+    pooling: cls
+    normalize: true
+    buckets: [64, 128, 256, 512]
+    dim: 384
+    max_length: 512
+    quantize: int8
+    query_prefix: "Represent this sentence for searching relevant passages: "
+
+  ms-marco-minilm-l6:
+    hf_id: cross-encoder/ms-marco-MiniLM-L-6-v2
+    kind: reranker
+    pooling: none
+    normalize: false
+    buckets: [64, 128, 256, 512]
+    dim: 1
+    max_length: 512
+    query_prefix: null
+
+  paraphrase-multilingual-minilm:
+    hf_id: sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+    kind: embedding
+    pooling: mean
+    normalize: true
+    buckets: [64, 128, 256, 512]
+    dim: 384
+    max_length: 512
+    query_prefix: null
+
+  bge-small-zh-v1.5:
+    hf_id: BAAI/bge-small-zh-v1.5
+    kind: embedding
+    pooling: cls
+    normalize: true
+    buckets: [64, 128, 256, 512]
+    dim: 512
+    max_length: 512
+    query_prefix: "为这个句子生成表示以用于检索相关文章："
+
+  bge-reranker-base:
+    hf_id: BAAI/bge-reranker-base
+    kind: reranker
+    pooling: none
+    normalize: false
+    buckets: [64, 128, 256, 512]
+    dim: 1
+    max_length: 512
+    query_prefix: null
+
+  bge-reranker-v2-m3:
+    hf_id: BAAI/bge-reranker-v2-m3
+    kind: reranker
+    pooling: none
+    normalize: false
+    buckets: [64, 128, 256, 512]
+    dim: 1
+    max_length: 512
+    query_prefix: null
+
+  qwen3-embedding-0.6b:
+    hf_id: Qwen/Qwen3-Embedding-0.6B
+    kind: embedding
+    pooling: last
+    normalize: true
+    buckets: [64, 128, 256, 512]
+    dim: 1024
+    max_length: 512
+    query_prefix: null

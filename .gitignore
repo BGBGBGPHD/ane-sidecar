@@ -1,0 +1,16 @@
+/target
+converter/.venv
+bench/.venv
+.venv/
+*.mlmodelc
+*.mlpackage
+.ane-sidecar/
+.ane-sidecar
+__pycache__/
+*.pyc
+.DS_Store
+*.db
+*.db-shm
+*.db-wal
+*.ivf
+*.ivf.tmp.*

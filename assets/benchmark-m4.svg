@@ -1,0 +1,167 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="680" viewBox="0 0 1280 680" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0a0f1d"/>
+      <stop offset="55%" stop-color="#0d1424"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="aneGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="tealGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0d9488"/>
+      <stop offset="100%" stop-color="#2dd4bf"/>
+    </linearGradient>
+    <linearGradient id="skyGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0284c7"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <linearGradient id="gpuGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#dc2626"/>
+      <stop offset="100%" stop-color="#f87171"/>
+    </linearGradient>
+    <linearGradient id="baseGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#60a5fa"/>
+    </linearGradient>
+    <linearGradient id="cpuGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#94a3b8"/>
+    </linearGradient>
+    <linearGradient id="aneVert" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="tealVert" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#0d9488"/>
+      <stop offset="100%" stop-color="#5eead4"/>
+    </linearGradient>
+    <linearGradient id="cpuVert" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#475569"/>
+      <stop offset="100%" stop-color="#94a3b8"/>
+    </linearGradient>
+    <linearGradient id="gpuVert" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0%" stop-color="#b91c1c"/>
+      <stop offset="100%" stop-color="#f87171"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1280" height="680" rx="18" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1278" height="678" rx="17" fill="none" stroke="#1e293b" stroke-width="2"/>
+
+  <!-- Header -->
+  <text x="36" y="46" fill="#f8fafc" font-size="25" font-weight="800" letter-spacing="-0.4">ANE-Sidecar — Apple M4 Hardware Benchmark</text>
+  <text x="36" y="70" fill="#94a3b8" font-size="13">Apple M4 · 16 GB Unified Memory · macOS 27.2 · CoreML Multi-Function · Zero Private APIs</text>
+
+  <!-- Header Audit Badge -->
+  <rect x="954" y="24" width="290" height="48" rx="10" fill="#064e3b" fill-opacity="0.55" stroke="#10b981" stroke-width="1"/>
+  <text x="1099" y="44" text-anchor="middle" fill="#6ee7b7" font-size="10.5" font-weight="700" letter-spacing="0.6">MLCOMPUTEPLAN AUDIT</text>
+  <text x="1099" y="61" text-anchor="middle" fill="#ecfdf5" font-size="11.5" font-weight="600">4 models · GPU Ops: 0 · up to 98.7% ANE</text>
+
+  <!-- Top Divider -->
+  <line x1="36" y1="90" x2="1244" y2="90" stroke="#1e293b" stroke-width="1"/>
+
+  <!-- PANEL 1: Real GPU Power -->
+  <rect x="36" y="110" width="346" height="488" rx="14" fill="#111827" stroke="#1f2937" stroke-width="1"/>
+  <text x="58" y="142" fill="#f8fafc" font-size="16" font-weight="700">1. Real GPU Power</text>
+  <text x="58" y="161" fill="#94a3b8" font-size="11.5">Zero-sudo IOReport · bge-small (seq=128, b=1)</text>
+  <rect x="58" y="177" width="302" height="58" rx="10" fill="#064e3b" fill-opacity="0.5" stroke="#10b981" stroke-width="1"/>
+  <text x="209" y="203" text-anchor="middle" fill="#6ee7b7" font-size="18" font-weight="800" letter-spacing="-0.3">11× lower GPU power</text>
+  <text x="209" y="222" text-anchor="middle" fill="#a7f3d0" font-size="10.5">ANE 0.38 W vs GPU 4.04 W (lower is better)</text>
+  <line x1="64" y1="278.0" x2="354" y2="278.0" stroke="#1e293b" stroke-width="1" stroke-dasharray="3,4"/>
+  <line x1="64" y1="364.0" x2="354" y2="364.0" stroke="#1e293b" stroke-width="1" stroke-dasharray="3,4"/>
+  <line x1="64" y1="450.0" x2="354" y2="450.0" stroke="#334155" stroke-width="1.2"/>
+  <rect x="82.0" y="433.9" width="50.0" height="16.1" rx="5" fill="url(#aneVert)"/>
+  <text x="107.0" y="425.9" text-anchor="middle" fill="#6ee7b7" font-size="11.5" font-weight="700">0.38 W</text>
+  <text x="107.0" y="468.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5" font-weight="700">ANE</text>
+  <text x="107.0" y="482.0" text-anchor="middle" fill="#64748b" font-size="10">FP16</text>
+  <rect x="150.0" y="429.7" width="50.0" height="20.3" rx="5" fill="url(#tealVert)"/>
+  <text x="175.0" y="421.7" text-anchor="middle" fill="#5eead4" font-size="11.5" font-weight="700">0.48 W</text>
+  <text x="175.0" y="468.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5" font-weight="700">ANE</text>
+  <text x="175.0" y="482.0" text-anchor="middle" fill="#64748b" font-size="10">INT8</text>
+  <rect x="218.0" y="426.5" width="50.0" height="23.5" rx="5" fill="url(#cpuVert)"/>
+  <text x="243.0" y="418.5" text-anchor="middle" fill="#cbd5e1" font-size="11.5" font-weight="700">0.55 W</text>
+  <text x="243.0" y="468.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5" font-weight="700">CPU</text>
+  <text x="243.0" y="482.0" text-anchor="middle" fill="#64748b" font-size="10">Only</text>
+  <rect x="286.0" y="278.0" width="50.0" height="172.0" rx="5" fill="url(#gpuVert)"/>
+  <text x="311.0" y="270.0" text-anchor="middle" fill="#fca5a5" font-size="11.5" font-weight="700">4.04 W</text>
+  <text x="311.0" y="468.0" text-anchor="middle" fill="#e2e8f0" font-size="11.5" font-weight="700">GPU</text>
+  <text x="311.0" y="482.0" text-anchor="middle" fill="#64748b" font-size="10">Metal</text>
+  <rect x="58" y="508" width="302" height="68" rx="9" fill="#0f172a" stroke="#1e293b" stroke-width="1"/>
+  <text x="72" y="528" fill="#64748b" font-size="10" font-weight="700" letter-spacing="0.4">FP16 VS W8A16 INT8 ARTIFACT</text>
+  <text x="72" y="547" fill="#f1f5f9" font-size="12.5" font-weight="700">67.9 MB → 34.7 MB (49% smaller)</text>
+  <text x="72" y="564" fill="#94a3b8" font-size="10.5">b=8 ANE: FP16 673/s · INT8 706/s</text>
+
+  <!-- PANEL 2: Concurrent Metal GPU Contention -->
+  <rect x="400" y="110" width="422" height="488" rx="14" fill="#111827" stroke="#1f2937" stroke-width="1"/>
+  <text x="422" y="142" fill="#f8fafc" font-size="16" font-weight="700">2. Concurrent GPU Contention</text>
+  <text x="422" y="161" fill="#94a3b8" font-size="11.5">PyTorch MPS FP16 2048×2048 matmul (10s window)</text>
+  <text x="422" y="177" fill="#64748b" font-size="10.5">Foreground TFLOPS while continuously indexing (seq=256)</text>
+  <text x="422" y="207.0" fill="#e2e8f0" font-size="11.5" font-weight="600">MPS GPU Solo (Baseline)</text>
+  <text x="800" y="207.0" text-anchor="end" fill="#93c5fd" font-size="11.5" font-weight="700">2.49 TFLOPS</text>
+  <rect x="422" y="213.0" width="378.0" height="18.0" rx="5" fill="#1e293b"/>
+  <rect x="422" y="213.0" width="378.0" height="18.0" rx="5" fill="url(#baseGrad)"/>
+  <text x="422" y="244.0" fill="#94a3b8" font-size="10.2">Reference foreground Metal FP16 speed</text>
+  <text x="422" y="267.0" fill="#e2e8f0" font-size="11.5" font-weight="600">+ Sidecar on GPU (CpuAndGPU)</text>
+  <text x="800" y="267.0" text-anchor="end" fill="#fca5a5" font-size="11.5" font-weight="700">2.06 TFLOPS (-17.3%)</text>
+  <rect x="422" y="273.0" width="378.0" height="18.0" rx="5" fill="#1e293b"/>
+  <rect x="422" y="273.0" width="312.7" height="18.0" rx="5" fill="url(#gpuGrad)"/>
+  <text x="422" y="304.0" fill="#94a3b8" font-size="10.2">Background: 76 emb/s · 16.4 W GPU</text>
+  <text x="422" y="327.0" fill="#e2e8f0" font-size="11.5" font-weight="600">+ Sidecar on ANE FP16</text>
+  <text x="800" y="327.0" text-anchor="end" fill="#6ee7b7" font-size="11.5" font-weight="700">2.31 TFLOPS (-7.0%)</text>
+  <rect x="422" y="333.0" width="378.0" height="18.0" rx="5" fill="#1e293b"/>
+  <rect x="422" y="333.0" width="351.4" height="18.0" rx="5" fill="url(#aneGrad)"/>
+  <text x="422" y="364.0" fill="#94a3b8" font-size="10.2">Background: 266 emb/s · 10.0 W GPU</text>
+  <text x="422" y="387.0" fill="#e2e8f0" font-size="11.5" font-weight="600">+ Sidecar on ANE INT8</text>
+  <text x="800" y="387.0" text-anchor="end" fill="#5eead4" font-size="11.5" font-weight="700">2.30 TFLOPS (-7.5%)</text>
+  <rect x="422" y="393.0" width="378.0" height="18.0" rx="5" fill="#1e293b"/>
+  <rect x="422" y="393.0" width="349.6" height="18.0" rx="5" fill="url(#tealGrad)"/>
+  <text x="422" y="424.0" fill="#94a3b8" font-size="10.2">Background: 262 emb/s · 9.50 W GPU</text>
+  <text x="422" y="447.0" fill="#e2e8f0" font-size="11.5" font-weight="600">+ ANE Batched (b=8, seq=128)</text>
+  <text x="800" y="447.0" text-anchor="end" fill="#7dd3fc" font-size="11.5" font-weight="700">2.19 TFLOPS (-11.9%)</text>
+  <rect x="422" y="453.0" width="378.0" height="18.0" rx="5" fill="#1e293b"/>
+  <rect x="422" y="453.0" width="333.2" height="18.0" rx="5" fill="url(#skyGrad)"/>
+  <text x="422" y="484.0" fill="#94a3b8" font-size="10.2">Background: 803 emb/s · batched ANE</text>
+  <rect x="422" y="508" width="378" height="68" rx="9" fill="#451a03" fill-opacity="0.45" stroke="#f59e0b" stroke-width="1"/>
+  <text x="611" y="531" text-anchor="middle" fill="#f59e0b" font-size="13.5" font-weight="800">ANE retains 93.0% foreground GPU speed</text>
+  <text x="611" y="549" text-anchor="middle" fill="#cbd5e1" font-size="10.8">GPU sidecar slowdown: -17.3% · ANE FP16: -7.0%</text>
+  <text x="611" y="565" text-anchor="middle" fill="#64748b" font-size="10">Measured live on Apple M4 · zero synthetic numbers</text>
+
+  <!-- PANEL 3: Optimization Progression Ladder -->
+  <rect x="840" y="110" width="404" height="488" rx="14" fill="#111827" stroke="#1f2937" stroke-width="1"/>
+  <text x="862" y="142" fill="#f8fafc" font-size="16" font-weight="700">3. Optimization Ladder</text>
+  <text x="862" y="161" fill="#94a3b8" font-size="11.5">bge-small-en-v1.5 · seq_len=128 · emb/s (higher = better)</text>
+  <text x="862" y="177" fill="#64748b" font-size="10.5">Batching + worker pool scaling on Apple Neural Engine</text>
+  <text x="862" y="209.0" fill="#e2e8f0" font-size="11.5" font-weight="600">GPU b=1</text>
+  <text x="1222" y="209.0" text-anchor="end" fill="#fca5a5" font-size="11.5" font-weight="700">151/s · 6.63 ms/item</text>
+  <rect x="862" y="215.0" width="360.0" height="18.0" rx="4" fill="#1e293b"/>
+  <rect x="862" y="215.0" width="75.8" height="18.0" rx="4" fill="url(#gpuGrad)"/>
+  <text x="862" y="263.0" fill="#e2e8f0" font-size="11.5" font-weight="600">CPU b=1</text>
+  <text x="1222" y="263.0" text-anchor="end" fill="#cbd5e1" font-size="11.5" font-weight="700">186/s · 5.37 ms/item</text>
+  <rect x="862" y="269.0" width="360.0" height="18.0" rx="4" fill="#1e293b"/>
+  <rect x="862" y="269.0" width="93.7" height="18.0" rx="4" fill="url(#cpuGrad)"/>
+  <text x="862" y="317.0" fill="#e2e8f0" font-size="11.5" font-weight="600">ANE b=1</text>
+  <text x="1222" y="317.0" text-anchor="end" fill="#6ee7b7" font-size="11.5" font-weight="700">572/s · 1.75 ms/item</text>
+  <rect x="862" y="323.0" width="360.0" height="18.0" rx="4" fill="#1e293b"/>
+  <rect x="862" y="323.0" width="287.9" height="18.0" rx="4" fill="url(#aneGrad)"/>
+  <text x="862" y="371.0" fill="#e2e8f0" font-size="11.5" font-weight="600">ANE b=8</text>
+  <text x="1222" y="371.0" text-anchor="end" fill="#5eead4" font-size="11.5" font-weight="700">673/s · 1.49 ms/item</text>
+  <rect x="862" y="377.0" width="360.0" height="18.0" rx="4" fill="#1e293b"/>
+  <rect x="862" y="377.0" width="338.3" height="18.0" rx="4" fill="url(#tealGrad)"/>
+  <text x="862" y="425.0" fill="#e2e8f0" font-size="11.5" font-weight="600">ANE b=8 w=2</text>
+  <text x="1222" y="425.0" text-anchor="end" fill="#7dd3fc" font-size="11.5" font-weight="700">716/s · 2.79 ms/item</text>
+  <rect x="862" y="431.0" width="360.0" height="18.0" rx="4" fill="#1e293b"/>
+  <rect x="862" y="431.0" width="360.0" height="18.0" rx="4" fill="url(#skyGrad)"/>
+  <rect x="862" y="508" width="360" height="68" rx="9" fill="#082f49" fill-opacity="0.55" stroke="#0ea5e9" stroke-width="1"/>
+  <text x="1042" y="531" text-anchor="middle" fill="#7dd3fc" font-size="14" font-weight="800">1.3× vs ANE b=1 · 4.7× vs GPU b=1</text>
+  <text x="1042" y="549" text-anchor="middle" fill="#e2e8f0" font-size="10.8">Peak config: ANE b=8 w=2 (716 emb/s) · Rerank: 1,417 pairs/s</text>
+  <text x="1042" y="565" text-anchor="middle" fill="#64748b" font-size="10">CoreML Multi-Function fixed-shape ANE dispatch</text>
+
+  <!-- Bottom Divider & Footer -->
+  <line x1="36" y1="614" x2="1244" y2="614" stroke="#1e293b" stroke-width="1"/>
+  <text x="36" y="636" fill="#94a3b8" font-size="10.8">MLComputePlan: bge-small FP16: 97.7% ANE (0 GPU) · bge-small INT8: 96.4% ANE (0 GPU) · ms-marco-MiniLM: 95.6% ANE (0 GPU) · multilingual-MiniLM: 98.7% ANE (0 GPU)</text>
+  <text x="36" y="656" fill="#64748b" font-size="10.2">Apple M4 · 16 GB Unified Memory · macOS 27.2 (26B123) · PyTorch 2.7.0</text>
+  <text x="1244" y="656" text-anchor="end" fill="#475569" font-size="10.2">bench/results/m4_benchmark.json → assets/benchmark-m4.svg</text>
+</svg>
