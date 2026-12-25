@@ -230,16 +230,25 @@ fn chip_profile_serde_roundtrip() {
 }
 
 #[test]
-fn live_detect_host_m4_profile() {
+fn live_detect_host_profile() {
     let profile = detect_chip_profile();
     let again = detect_chip_profile();
     assert!(std::ptr::eq(profile, again), "profile should be cached");
 
-    assert_eq!(profile.generation, ChipGeneration::M4);
-    assert_eq!(profile.tier, ChipTier::Base);
-    assert_eq!(profile.memory_gb, 16);
-    assert!(profile.supports_multifunction);
-    assert_eq!(profile.ane_tops_estimate, 38.0);
-    assert_eq!(profile.recommended_pool_size, 2);
-    assert_eq!(profile.recommended_batch_size, 8);
+    assert!(!profile.chip_name.is_empty());
+    assert!(profile.memory_gb > 0);
+    assert!(profile.recommended_pool_size >= 1);
+    assert!(profile.recommended_batch_size >= 1);
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        assert_ne!(
+            profile.generation,
+            ChipGeneration::Unknown,
+            "expected Apple Silicon chip, got {profile:?}"
+        );
+        assert!(profile.ane_tops_estimate > 0.0);
+        assert!(profile.macos_major >= 14);
+        assert_eq!(profile.supports_multifunction, profile.macos_major >= 15);
+    }
 }
