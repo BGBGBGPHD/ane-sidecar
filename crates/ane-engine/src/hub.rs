@@ -11,6 +11,8 @@ use crate::manifest::{has_manifest_file, ModelManifest};
 
 const DEFAULT_HF_REPO: &str = "ane-sidecar/ane-sidecar-models";
 const DEFAULT_HF_ENDPOINT: &str = "https://huggingface.co";
+const DEFAULT_GH_RELEASE_BASE: &str =
+    "https://github.com/BGBGBGPHD/ane-sidecar/releases/download/models-v1";
 
 /// Catalog entry describing a pre-built ANE-sidecar model bundle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -171,6 +173,75 @@ pub fn default_hf_endpoint() -> String {
     DEFAULT_HF_ENDPOINT.to_string()
 }
 
+/// Default base URL hosting pre-converted model bundle tarballs and `SHA256SUMS.txt`.
+///
+/// Honors `ANE_SIDECAR_MODEL_BASE_URL`, then `ANE_SIDECAR_HF_REPO` (with `HF_ENDPOINT`),
+/// otherwise falls back to the GitHub Releases `models-v1` tag.
+pub fn default_model_base_url() -> String {
+    if let Ok(custom) = std::env::var("ANE_SIDECAR_MODEL_BASE_URL") {
+        let trimmed = custom.trim().trim_end_matches('/');
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(custom_repo) = std::env::var("ANE_SIDECAR_HF_REPO") {
+        let trimmed = custom_repo.trim().trim_matches('/');
+        if !trimmed.is_empty() {
+            let endpoint = default_hf_endpoint();
+            return format!("{endpoint}/{trimmed}/resolve/main");
+        }
+    }
+    DEFAULT_GH_RELEASE_BASE.to_string()
+}
+
+/// Resolve the tarball download URL and whether it came from an explicit custom `--url`.
+fn resolve_pull_download_url(
+    model_name: &str,
+    opts: &PullOptions,
+    base_url_env: Option<&str>,
+    hf_repo_env: Option<&str>,
+    hf_endpoint: &str,
+) -> (String, bool) {
+    if let Some(u) = opts.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return (u.to_string(), true);
+    }
+    if let Some(repo) = opts
+        .repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let endpoint = hf_endpoint.trim_end_matches('/');
+        let repo_clean = repo.trim_matches('/');
+        return (
+            format!("{endpoint}/{repo_clean}/resolve/main/{model_name}.tar.gz"),
+            false,
+        );
+    }
+    if let Some(base) = base_url_env
+        .map(str::trim)
+        .map(|s| s.trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+    {
+        return (format!("{base}/{model_name}.tar.gz"), false);
+    }
+    if let Some(repo) = hf_repo_env
+        .map(str::trim)
+        .map(|s| s.trim_matches('/'))
+        .filter(|s| !s.is_empty())
+    {
+        let endpoint = hf_endpoint.trim_end_matches('/');
+        return (
+            format!("{endpoint}/{repo}/resolve/main/{model_name}.tar.gz"),
+            false,
+        );
+    }
+    (
+        format!("{DEFAULT_GH_RELEASE_BASE}/{model_name}.tar.gz"),
+        false,
+    )
+}
+
 /// RAII guard that removes a temporary staging directory on drop (both success and error paths).
 struct TempDirGuard(PathBuf);
 
@@ -209,21 +280,16 @@ pub fn pull_model(opts: &PullOptions) -> Result<PathBuf> {
     fs::create_dir_all(&models_dir)
         .with_context(|| format!("failed to create models directory {}", models_dir.display()))?;
 
-    let custom_url = opts.url.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let is_custom_url = custom_url.is_some();
-    let download_url = if let Some(u) = custom_url {
-        u.to_string()
-    } else {
-        let repo = opts
-            .repo
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(default_hf_repo);
-        let endpoint = default_hf_endpoint();
-        format!("{endpoint}/{repo}/resolve/main/{model_name}.tar.gz")
-    };
+    let base_url_env = std::env::var("ANE_SIDECAR_MODEL_BASE_URL").ok();
+    let hf_repo_env = std::env::var("ANE_SIDECAR_HF_REPO").ok();
+    let hf_endpoint = default_hf_endpoint();
+    let (download_url, is_custom_url) = resolve_pull_download_url(
+        model_name,
+        opts,
+        base_url_env.as_deref(),
+        hf_repo_env.as_deref(),
+        &hf_endpoint,
+    );
 
     let temp_dir = allocate_temp_dir(&models_dir, model_name)?;
     let guard = TempDirGuard(temp_dir);
@@ -340,8 +406,9 @@ fn download_with_curl(url: &str, out_path: &Path, model_name: &str) -> Result<()
         bail!(
             "failed to download model '{model_name}' from {url} (curl exit {:?}): {}\n\
              Hints:\n\
-             - If Hugging Face is slow or blocked, try setting `HF_ENDPOINT=https://hf-mirror.com`.\n\
-             - You can provide a direct tarball mirror via `--url <tarball-url>`.\n\
+             - Override the release mirror base URL with `ANE_SIDECAR_MODEL_BASE_URL=<url>`.\n\
+             - Download from a direct tarball via `--url <tarball-url> --sha256 <hex>`.\n\
+             - Pull from a Hugging Face repo via `--repo <hf-org/repo>` (and optional `HF_ENDPOINT=https://hf-mirror.com`).\n\
              - For fully offline conversion, use `converter/convert.py` to build a local model directory.",
             output.status.code(),
             stderr.trim()
@@ -822,7 +889,8 @@ pub fn resolve_model_dir(name_or_path: &str) -> Result<PathBuf> {
     }
 
     bail!(
-        "could not resolve model '{trimmed}' (checked direct path and {})",
+        "could not resolve model '{trimmed}' (checked direct path and {}). \
+         Run `ane-sidecar pull {trimmed}` or `ane-sidecar up` to install starter models.",
         models_dir.display()
     )
 }
@@ -935,6 +1003,89 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ok_explicit.as_deref(), Some(h));
+    }
+
+    #[test]
+    fn resolve_pull_download_url_prioritizes_flags_and_defaults_to_github_release() {
+        let base_opts = PullOptions {
+            model: "bge-small-en-v1.5-ane4d".to_string(),
+            ..Default::default()
+        };
+
+        // 1. Default -> GitHub Releases models-v1.
+        let (url, custom) = resolve_pull_download_url(
+            "bge-small-en-v1.5-ane4d",
+            &base_opts,
+            None,
+            None,
+            "https://huggingface.co",
+        );
+        assert!(!custom);
+        assert_eq!(
+            url,
+            "https://github.com/BGBGBGPHD/ane-sidecar/releases/download/models-v1/bge-small-en-v1.5-ane4d.tar.gz"
+        );
+
+        // 2. ANE_SIDECAR_HF_REPO env var -> Hugging Face resolve/main.
+        let (url, custom) = resolve_pull_download_url(
+            "bge-small-en-v1.5-ane4d",
+            &base_opts,
+            None,
+            Some("org/models"),
+            "https://hf-mirror.com/",
+        );
+        assert!(!custom);
+        assert_eq!(
+            url,
+            "https://hf-mirror.com/org/models/resolve/main/bge-small-en-v1.5-ane4d.tar.gz"
+        );
+
+        // 3. ANE_SIDECAR_MODEL_BASE_URL overrides ANE_SIDECAR_HF_REPO.
+        let (url, custom) = resolve_pull_download_url(
+            "bge-small-en-v1.5-ane4d",
+            &base_opts,
+            Some("http://127.0.0.1:9999/models/"),
+            Some("org/models"),
+            "https://huggingface.co",
+        );
+        assert!(!custom);
+        assert_eq!(
+            url,
+            "http://127.0.0.1:9999/models/bge-small-en-v1.5-ane4d.tar.gz"
+        );
+
+        // 4. Explicit --repo overrides ANE_SIDECAR_MODEL_BASE_URL.
+        let repo_opts = PullOptions {
+            repo: Some("custom/hf-repo".to_string()),
+            ..base_opts.clone()
+        };
+        let (url, custom) = resolve_pull_download_url(
+            "bge-small-en-v1.5-ane4d",
+            &repo_opts,
+            Some("http://127.0.0.1:9999/models"),
+            Some("org/models"),
+            "https://huggingface.co",
+        );
+        assert!(!custom);
+        assert_eq!(
+            url,
+            "https://huggingface.co/custom/hf-repo/resolve/main/bge-small-en-v1.5-ane4d.tar.gz"
+        );
+
+        // 5. Explicit --url wins and marks is_custom_url = true.
+        let url_opts = PullOptions {
+            url: Some("https://mirror.example/custom.tar.gz".to_string()),
+            ..repo_opts
+        };
+        let (url, custom) = resolve_pull_download_url(
+            "bge-small-en-v1.5-ane4d",
+            &url_opts,
+            Some("http://127.0.0.1:9999/models"),
+            Some("org/models"),
+            "https://huggingface.co",
+        );
+        assert!(custom);
+        assert_eq!(url, "https://mirror.example/custom.tar.gz");
     }
 
     #[test]

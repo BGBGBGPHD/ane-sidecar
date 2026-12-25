@@ -23,7 +23,7 @@ use ane_coreml::{
     PowerSampler, DEFAULT_INPUT_IDS_NAME,
 };
 use ane_engine::{
-    default_hf_endpoint, default_hf_repo, default_models_dir, list_local_models,
+    default_hf_endpoint, default_model_base_url, default_models_dir, list_local_models,
     list_models_in_dir, model_catalog, pull_model, resolve_model_dir, scan_models_in_dir,
     AneClipEngine, AneEmbedder, AneReranker, ModelCatalogEntry, ModelKind, ModelManifest,
     PullOptions, StatefulAneEmbedder,
@@ -62,6 +62,38 @@ enum McpClient {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// One-command quickstart: pull starter 4D ANE models if missing, index & serve locally.
+    Up {
+        /// Workspace directory to index and watch (pass --no-watch to skip).
+        #[arg(default_value = ".")]
+        workspace: PathBuf,
+        /// Use Chinese/multilingual 4D model (`paraphrase-multilingual-minilm-ane4d`).
+        #[arg(long)]
+        zh: bool,
+        /// Use compact W8A16 INT8 English embedder (`bge-small-en-v1.5-int8`, ~35 MB).
+        #[arg(long)]
+        int8: bool,
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        #[arg(long, default_value_t = 8765)]
+        port: u16,
+        /// Fail instead of downloading missing models.
+        #[arg(long)]
+        no_pull: bool,
+        /// Disable cross-encoder reranking.
+        #[arg(long)]
+        no_rerank: bool,
+        /// Skip indexing and watching the workspace directory.
+        #[arg(long)]
+        no_watch: bool,
+        /// Open the local web dashboard in your default browser once ready.
+        #[arg(long)]
+        open: bool,
+        /// Enable foreground-safe adaptive throttling under GPU/thermal load.
+        #[arg(long, env = "ANE_SIDECAR_INTERACTIVE")]
+        interactive: bool,
+    },
+
     /// Run the OpenAI-compatible HTTP server (/v1/embeddings, /v1/rerank, /v1/ane/audit, ...).
     Serve {
         #[arg(long, default_value = "127.0.0.1")]
@@ -221,7 +253,7 @@ enum Commands {
         /// Override tarball URL directly instead of resolving from Hugging Face.
         #[arg(long)]
         url: Option<String>,
-        /// Override Hugging Face repository (`org/repo`).
+        /// Override Hugging Face repository (`org/repo`); default pulls from GitHub Releases `models-v1` (or `ANE_SIDECAR_MODEL_BASE_URL`).
         #[arg(long)]
         repo: Option<String>,
         /// Expected SHA-256 hex digest for bundle verification.
@@ -399,6 +431,34 @@ async fn main() -> Result<()> {
     let model_dir = cli.model_dir.as_deref();
 
     match cli.command {
+        Commands::Up {
+            workspace,
+            zh,
+            int8,
+            host,
+            port,
+            no_pull,
+            no_rerank,
+            no_watch,
+            open,
+            interactive,
+        } => {
+            cmd_up(
+                workspace,
+                zh,
+                int8,
+                host,
+                port,
+                no_pull,
+                no_rerank,
+                no_watch,
+                open,
+                interactive,
+                model_dir,
+            )
+            .await
+        }
+
         Commands::Serve {
             host,
             port,
@@ -413,17 +473,21 @@ async fn main() -> Result<()> {
             qos,
         } => {
             cmd_serve(
-                host,
-                port,
-                embed_model,
-                rerank_model,
-                compute,
-                watch,
-                allow_root,
-                enable_http_mcp,
-                auth_token,
-                interactive,
-                qos,
+                ServeOptions {
+                    host,
+                    port,
+                    embed_model,
+                    rerank_model,
+                    compute,
+                    watch,
+                    allow_root,
+                    enable_http_mcp,
+                    auth_token,
+                    interactive,
+                    qos,
+                    print_banner: false,
+                    open_browser: false,
+                },
                 model_dir,
             )
             .await
@@ -667,8 +731,120 @@ fn resolve_optional_rerank_model(
     }
 }
 
+fn select_up_models(zh: bool, int8: bool, no_rerank: bool) -> (&'static str, Option<&'static str>) {
+    let embed = if zh {
+        "paraphrase-multilingual-minilm-ane4d"
+    } else if int8 {
+        "bge-small-en-v1.5-int8"
+    } else {
+        PREFERRED_4D_EMBED_MODEL
+    };
+    let rerank = if no_rerank {
+        None
+    } else {
+        Some(PREFERRED_4D_RERANK_MODEL)
+    };
+    (embed, rerank)
+}
+
 #[allow(clippy::too_many_arguments)]
-async fn cmd_serve(
+async fn cmd_up(
+    workspace: PathBuf,
+    zh: bool,
+    int8: bool,
+    host: String,
+    port: u16,
+    no_pull: bool,
+    no_rerank: bool,
+    no_watch: bool,
+    open: bool,
+    interactive: bool,
+    model_dir: Option<&Path>,
+) -> Result<()> {
+    let (embed_name, rerank_opt) = select_up_models(zh, int8, no_rerank);
+
+    if !is_model_present_in_dir(embed_name, model_dir) {
+        if no_pull {
+            bail!(
+                "starter embedding model '{embed_name}' is not installed. \
+                 Run `ane-sidecar pull {embed_name}` or omit --no-pull."
+            );
+        }
+        eprintln!("[ane-sidecar] Downloading starter ANE model: {embed_name} ...");
+        let name = embed_name.to_string();
+        let target_dir = model_dir.map(Path::to_path_buf);
+        tokio::task::spawn_blocking(move || {
+            pull_model(&PullOptions {
+                model: name,
+                models_dir: target_dir,
+                ..Default::default()
+            })
+        })
+        .await??;
+    }
+
+    let rerank_model_arg = match rerank_opt {
+        None => Some(String::new()),
+        Some(rname) => {
+            if is_model_present_in_dir(rname, model_dir) {
+                Some(rname.to_string())
+            } else if no_pull {
+                warn!(
+                    model = rname,
+                    "reranker not installed and --no-pull set; continuing without reranking"
+                );
+                Some(String::new())
+            } else {
+                eprintln!("[ane-sidecar] Downloading optional reranker model: {rname} ...");
+                let name = rname.to_string();
+                let target_dir = model_dir.map(Path::to_path_buf);
+                match tokio::task::spawn_blocking(move || {
+                    pull_model(&PullOptions {
+                        model: name,
+                        models_dir: target_dir,
+                        ..Default::default()
+                    })
+                })
+                .await?
+                {
+                    Ok(_) => Some(rname.to_string()),
+                    Err(err) => {
+                        warn!(
+                            model = rname,
+                            error = %err,
+                            "optional reranker download failed; continuing without reranking"
+                        );
+                        Some(String::new())
+                    }
+                }
+            }
+        }
+    };
+
+    let watch = if no_watch { None } else { Some(workspace) };
+
+    cmd_serve(
+        ServeOptions {
+            host,
+            port,
+            embed_model: Some(embed_name.to_string()),
+            rerank_model: rerank_model_arg,
+            compute: "ane".to_string(),
+            watch,
+            allow_root: Vec::new(),
+            enable_http_mcp: false,
+            auth_token: None,
+            interactive,
+            qos: None,
+            print_banner: true,
+            open_browser: open,
+        },
+        model_dir,
+    )
+    .await
+}
+
+struct ServeOptions {
     host: String,
     port: u16,
     embed_model: Option<String>,
@@ -680,8 +856,26 @@ async fn cmd_serve(
     auth_token: Option<String>,
     interactive: bool,
     qos: Option<String>,
-    model_dir: Option<&Path>,
-) -> Result<()> {
+    print_banner: bool,
+    open_browser: bool,
+}
+
+async fn cmd_serve(opts: ServeOptions, model_dir: Option<&Path>) -> Result<()> {
+    let ServeOptions {
+        host,
+        port,
+        embed_model,
+        rerank_model,
+        compute,
+        watch,
+        allow_root,
+        enable_http_mcp,
+        auth_token,
+        interactive,
+        qos,
+        print_banner,
+        open_browser,
+    } = opts;
     let parsed_qos = match qos {
         Some(ref raw) if !raw.trim().is_empty() => Some(raw.parse::<ane_coreml::QosClass>()?),
         _ => None,
@@ -709,6 +903,7 @@ async fn cmd_serve(
     let embed_dir = resolve_model_with_dir(&embed_name, model_dir)?;
     let reranker = try_load_reranker(rerank_name.as_deref(), target, model_dir);
 
+    let watch_path_for_banner = watch.clone();
     let (state, _watcher) = if StatefulAneEmbedder::is_stateful_manifest(&embed_dir) {
         if watch.is_some() {
             bail!(
@@ -784,6 +979,50 @@ async fn cmd_serve(
             allowed_roots = allowed_roots_count,
             "ane-sidecar HTTP server listening (HTTP /mcp disabled by default; pass --enable-http-mcp with --auth-token to enable)"
         );
+    }
+
+    if print_banner {
+        let base_url = format!("http://{host}:{port}");
+        let dashboard_url = format!("{base_url}/dashboard");
+        let watch_label = watch_path_for_banner
+            .as_deref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "disabled (--no-watch)".to_string());
+        let mcp_ws = watch_path_for_banner
+            .as_deref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| ".".to_string());
+        let rerank_label = rerank_name
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("disabled");
+        eprintln!(
+            "\n\
+             ============================================================\n\
+               ane-sidecar is ready on Apple Neural Engine ({target})\n\
+             ============================================================\n\
+               Embed model : {embed_name}\n\
+               Rerank model: {rerank_label}\n\
+               Workspace   : {watch_label}\n\
+               Dashboard   : {dashboard_url}\n\
+               OpenAI API  : {base_url}/v1\n\
+             \n\
+               Connect Claude Code (MCP):\n\
+                 ane-sidecar install-mcp --client claude-code --workspace \"{mcp_ws}\"\n\
+               Live ANE / GPU watts monitor:\n\
+                 ane-sidecar top\n\
+             ============================================================\n"
+        );
+    }
+
+    if open_browser {
+        #[cfg(target_os = "macos")]
+        {
+            let dashboard_url = format!("http://{host}:{port}/dashboard");
+            let _ = std::process::Command::new("/usr/bin/open")
+                .arg(&dashboard_url)
+                .spawn();
+        }
     }
 
     serve_http(listener, state).await?;
@@ -2419,9 +2658,10 @@ fn cmd_pull(
 ) -> Result<()> {
     let source = if let Some(ref custom_url) = url {
         custom_url.clone()
+    } else if let Some(ref custom_repo) = repo {
+        format!("{}/{custom_repo}", default_hf_endpoint())
     } else {
-        let effective_repo = repo.clone().unwrap_or_else(default_hf_repo);
-        format!("{}/{effective_repo}", default_hf_endpoint())
+        default_model_base_url()
     };
     println!("Pulling '{model}' from {source}...");
     if force {
@@ -4372,5 +4612,28 @@ mod tests {
         let md = format_h2h_markdown(&report);
         assert!(md.contains("| ANE b=8 s=128 | ane | 8 | 128 |"));
         assert!(md.contains("0.02 W"));
+    }
+
+    #[test]
+    fn select_up_models_handles_default_zh_int8_and_no_rerank() {
+        assert_eq!(
+            select_up_models(false, false, false),
+            (PREFERRED_4D_EMBED_MODEL, Some(PREFERRED_4D_RERANK_MODEL))
+        );
+        assert_eq!(
+            select_up_models(true, false, false),
+            (
+                "paraphrase-multilingual-minilm-ane4d",
+                Some(PREFERRED_4D_RERANK_MODEL)
+            )
+        );
+        assert_eq!(
+            select_up_models(false, true, false),
+            ("bge-small-en-v1.5-int8", Some(PREFERRED_4D_RERANK_MODEL))
+        );
+        assert_eq!(
+            select_up_models(true, true, true),
+            ("paraphrase-multilingual-minilm-ane4d", None)
+        );
     }
 }

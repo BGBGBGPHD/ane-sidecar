@@ -14,9 +14,9 @@ pub use ane_coreml::{
 };
 pub use embedding::{cosine_similarity, l2_normalize, AneEmbedder, EmbeddingOutput};
 pub use hub::{
-    default_hf_endpoint, default_hf_repo, default_models_dir, list_local_models,
-    list_models_in_dir, model_catalog, pull_model, resolve_model_dir, scan_models_in_dir,
-    ModelCatalogEntry, PullOptions,
+    default_hf_endpoint, default_hf_repo, default_model_base_url, default_models_dir,
+    list_local_models, list_models_in_dir, model_catalog, pull_model, resolve_model_dir,
+    scan_models_in_dir, ModelCatalogEntry, PullOptions,
 };
 pub use manifest::{ModelKind, ModelManifest, PoolingMode};
 pub use reranker::{AneReranker, RerankResult};

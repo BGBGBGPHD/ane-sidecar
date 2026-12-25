@@ -18,25 +18,61 @@
 
 `ane-sidecar` is a pure-Rust, zero-Xcode local AI sidecar for Apple Silicon that offloads **Embeddings**, **Reranking**, and **Hybrid Codebase Search (OpenAI API + MCP + Live Web Dashboard)** directly onto the **Apple Neural Engine (ANE)** — leaving your Metal GPU free for local LLMs, rendering, or games.
 
-> **API & Telemetry Note:** Inference & auditing: 100% public CoreML APIs; optional zero-sudo `libIOReport.dylib` GPU Watts (disable via `--no-default-features`).
-
-> **Language Note:** `bge-small-en-v1.5` is **English-only**. For Chinese or multilingual queries, use `paraphrase-multilingual-minilm` or `qwen3-embedding-0.6b-int8`.
-
-- **Verified `0` GPU Ops** via Apple's native `MLComputePlan` audit (up to **`98.71%` ANE ops**).
-- **Zero-sudo live GPU Watts** via `libIOReport.dylib`: **`0.24–0.41 W`** on ANE vs **`3.3–5.2 W`** on Metal GPU (**`7–13×` lower GPU power**).
+- **Verified `0` GPU Ops** via Apple's native `MLComputePlan` audit (up to **`99.78%` ANE ops** on 4D Conv2d).
+- **Zero-sudo live GPU Watts** via `libIOReport.dylib`: **`0.12–0.41 W`** on ANE vs **`2.4–5.2 W`** on Metal GPU (**`7–13×` lower GPU power**).
 - **Drop-in OpenAI API** (`/v1/embeddings` with Matryoshka `dimensions` & `base64`, `/v1/rerank`, `/v1/search`).
-- **Native MCP Server** (stdio always enabled; Streamable HTTP `POST /mcp` opt-in via `--enable-http-mcp --auth-token <token>`) for **Claude Code**, **Cursor**, and **Codex**.
+- **Native MCP Server** (stdio always enabled; Streamable HTTP `POST /mcp` opt-in via `--enable-http-mcp --auth-token <token>`) for **Claude Code**, **Cursor**, **Codex**, and **Trae**.
 - **Built-in Live Dashboard** (`http://127.0.0.1:8765/dashboard`) + ANSI terminal monitor (`ane-sidecar top`).
 
-![ANE-Sidecar Apple M4 Real Hardware Benchmark](assets/benchmark-m4.svg)
+> **API & Telemetry Note:** Inference & auditing: 100% public CoreML APIs; optional zero-sudo `libIOReport.dylib` GPU Watts (disable via `--no-default-features`).
+> **Language Note:** `bge-small-en-v1.5*` is **English-only**. For Chinese or multilingual queries, pass `--zh` (`paraphrase-multilingual-minilm-ane4d`) or use `qwen3-embedding-0.6b-int8`.
 
 ---
 
-## Real Apple M4 Benchmarks (v0.2)
+## 30-Second Quickstart (No Rust · No Python · No Xcode)
+
+### 1. Install (Apple Silicon macOS)
+
+```bash
+# English 4D ANE starter models (~115 MB total)
+curl -fsSL https://raw.githubusercontent.com/BGBGBGPHD/ane-sidecar/main/scripts/install.sh | sh
+
+# Or Chinese / Multilingual (50+ languages)
+curl -fsSL https://raw.githubusercontent.com/BGBGBGPHD/ane-sidecar/main/scripts/install.sh | sh -s -- --zh
+```
+
+### 2. Start Everything in One Command
+
+```bash
+# Pulls starter 4D models if missing, indexes current folder, serves API & opens Dashboard
+ane-sidecar up --open
+
+# Chinese / Multilingual mode
+ane-sidecar up --zh --open
+
+# Compact W8A16 INT8 mode (for 8 GB Macs)
+ane-sidecar up --int8 --open
+```
+
+### 3. Pick Your Workflow
+
+| Use Case | Copy-Paste Command / Snippet |
+| :--- | :--- |
+| **Claude Code / Cursor / Codex (MCP)** | `ane-sidecar install-mcp --client claude-code --workspace .` *(or `--client cursor` / `codex` / `trae`)* |
+| **OpenAI Python SDK** | `OpenAI(base_url="http://127.0.0.1:8765/v1", api_key="local").embeddings.create(model="bge-small-en-v1.5-ane4d", input="hello")` |
+| **CLI Search / Monitor / Audit** | `ane-sidecar search "MLComputePlan" --path .` · `ane-sidecar top` · `ane-sidecar audit` |
+
+> **Pre-converted model bundles:** `ane-sidecar pull` & `ane-sidecar up` download verified `.tar.gz` bundles + `SHA256SUMS.txt` from GitHub Releases `models-v1` (override mirror with `ANE_SIDECAR_MODEL_BASE_URL`, or use `--repo <hf-org/repo>` / `--url <tarball> --sha256 <hex>`).
+
+---
+
+## Apple M4 Real Hardware Benchmarks
+
+![ANE-Sidecar Apple M4 Real Hardware Benchmark](assets/benchmark-m4.svg)
 
 Measured directly on **Apple M4 (16 GB unified memory, macOS 27.2 `26B123`)**. Raw JSON: [`bench/results/m4_benchmark.json`](bench/results/m4_benchmark.json).
 
-### 1. Peak Batched Throughput & Live GPU Power (`b=8, seq_len=64`, zero-sudo `IOReport`)
+### Peak Batched Throughput & Live GPU Power (`b=8, seq_len=64`, zero-sudo `IOReport`)
 
 | Model | Kind | Disk Size | Throughput | Latency / Item | GPU Power | ANE Op Coverage |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -45,7 +81,14 @@ Measured directly on **Apple M4 (16 GB unified memory, macOS 27.2 `26B123`)**. R
 | **`paraphrase-multilingual-minilm`** | ZH/EN Embedding (FP16) | `228.70 MB` | **`2,187.6 emb/s`** | **`0.457 ms`** | **`0.257 W`** | **`98.71%` (`0` GPU)** |
 | **`bge-small-en-v1.5-int8`** | Embedding (**W8A16**) | **`34.69 MB`** | **`2,187.2 emb/s`** | **`0.457 ms`** | **`0.271 W`** | **`96.43%` (`0` GPU)** |
 
-### 2. Concurrent Metal GPU Contention (Active Local LLM / Render Simulation)
+*(With 4D Conv2d, `paraphrase-multilingual-minilm-ane4d` hits **`3,333.3 emb/s`** at `b8_s64` and `bge-small-en-v1.5-ane4d` hits **`1,281.6 ± 23.8 emb/s`** at `b8_s128` using just **`0.12 W`** GPU power.)*
+
+---
+
+<details>
+<summary><b>Detailed Benchmarks: GPU Contention, Head-to-Head, Ollama & Optimization Ladder</b></summary>
+
+### Concurrent Metal GPU Contention (Active Local LLM / Render Simulation)
 
 Sustained PyTorch MPS `FP16` `2048×2048` matmul loop running **concurrently** with continuous background indexing (`bge-small-en-v1.5`, `seq_len=256` unless noted):
 
@@ -59,7 +102,7 @@ Sustained PyTorch MPS `FP16` `2048×2048` matmul loop running **concurrently** w
 
 > **Why `-7.0%` instead of `0.0%`?** Honest hardware physics: unified memory bandwidth and the single CPU `ios18.gather` token-embedding lookup still share SoC power/memory budget — yet offloading matrix compute to ANE cuts GPU slowdown by **2.5×** while boosting concurrent indexing throughput by **3.49× to 10.5×**.
 
-### 3. Same-Model Head-to-Head (`BAAI/bge-small-en-v1.5`, Quiet M4) & Preliminary Ollama Contention
+### Same-Model Head-to-Head (`BAAI/bge-small-en-v1.5`, Quiet M4) & Preliminary Ollama Contention
 
 Raw JSON: [`bench/results/head_to_head_m4.json`](bench/results/head_to_head_m4.json) (same-model, same-corpus comparison on Apple M4 16 GB):
 
@@ -78,7 +121,7 @@ Raw JSON: [`bench/results/head_to_head_m4.json`](bench/results/head_to_head_m4.j
 - **+ `ane-sidecar` ANE INT8 (`b=1`):** `6.55 tok/s` (**`-5.7%`**, within solo noise envelope), bg `134.3 emb/s`
 - **+ `ane-sidecar` ANE INT8 (`b=8`):** `5.07 tok/s` (**`-27.0%`**), bg `226.6 emb/s` *(heavy batched ANE traffic still contends on unified memory bandwidth & SoC power)*
 
-### 4. Optimization Progression Ladder (`bge-small-en-v1.5`, `seq_len=128`)
+### Optimization Progression Ladder (`bge-small-en-v1.5`, `seq_len=128`)
 
 | Config | Throughput | Avg / Batch | Avg / Item | GPU Power (`IOReport`) | ANE / GPU / CPU Ops |
 | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -92,9 +135,10 @@ Raw JSON: [`bench/results/head_to_head_m4.json`](bench/results/head_to_head_m4.j
 - **Reranker (`ms-marco-minilm-l6`, `seq_len=128`)**: `GPU b=1` = `257.3/s` (`3.321 W`) vs **`ANE b=8 w=2` = `1,417.3/s` (`0.543 W`, `5.51×` faster)**.
 - **Multilingual ZH/EN (`paraphrase-multilingual-minilm`, `seq_len=128`)**: `GPU b=1` = `171.0/s` (`5.167 W`) vs **`ANE b=8` = `772.7/s` (`0.469 W`, `4.52×` faster, `11.0×` lower GPU power)**.
 
----
+</details>
 
-## 4 Hard-Won Apple Silicon Discoveries
+<details>
+<summary><b>7 Hard-Won Apple Silicon CoreML Discoveries</b></summary>
 
 Full write-up in [`docs/ANE_ENGINEERING_NOTES.md`](docs/ANE_ENGINEERING_NOTES.md):
 
@@ -106,7 +150,12 @@ Full write-up in [`docs/ANE_ENGINEERING_NOTES.md`](docs/ANE_ENGINEERING_NOTES.md
 6. **Stateful Compact-Mask `Qwen3-Embedding-0.6B` (8K Verified) & M4 32K Sink-Collapse Finding** — Compact masks (`valid_key_mask` + `intra_causal_mask`) cut per-call attention mask memory from **`64 MiB → 576 KB` (`113.8×`)**. On M4, the 4-stage `MLState` FP16 **`qwen3-embedding-0.6b-8k-fp16`** model passes numerical parity (`2048 tok` `cos=0.999723`, `4096 tok` `cos=0.999402`, `0` GPU ops, `79.94%` ops / `86.91%` cost). At 32K (`M/B=8` KV blocks), `stage_0` hits an Apple M4 `CPU_AND_NE` precision/attention-sink collapse in *both* FP16 and INT8 (`ref_max=6526.9 → 1181.0`, `all_cos=0.9405`), so we do not ship a failing 32K artifact.
 7. **macOS CoreML / E5RT `analytics.mil` audit-cache self-healing** — Concurrent or interrupted `MLComputePlan` compilations can leave poisoned `H16G.bundle/` entries (with `weights/` but missing/0-byte `analytics.mil`) that break future audits while inference keeps working. `crates/ane-coreml/src/audit.rs` serializes audits via `AUDIT_LOCK` and surgically prunes only poisoned audit bundles on retry, never touching healthy inference caches.
 
-### 5. HTTP Server Concurrency & Recent Optimizations (`bench/results/concurrency_m4.json`)
+</details>
+
+<details>
+<summary><b>HTTP Concurrency, IVF-Flat + mmap v2 Scaling & Stage 5 Credibility Benchmarks</b></summary>
+
+### HTTP Server Concurrency (`bench/results/concurrency_m4.json`)
 
 Release build (`target/release/ane-sidecar`, **`6.9 MB`** stripped fat-LTO binary), `POST /v1/embeddings` (`bge-small-en-v1.5-int8`, Rust HTTP/1.1 keep-alive with `TCP_NODELAY`, `crates/ane-server/tests/concurrency_bench.rs`), adaptive micro-batching (`burst_active`: 0 ms when idle, `1.5 ms` coalescing while `in_flight > 0` or `last_batch > 1` within `50 ms`):
 
@@ -121,21 +170,24 @@ Release build (`target/release/ane-sidecar`, **`6.9 MB`** stripped fat-LTO binar
 - **Rerank windowing + adaptive pool (`tailguard`, 10 queries)**: rerank-only `124.7 ms → 19.6 ms` (`6.37×` faster), end-to-end `126.1 ms → 21.2 ms` (`5.94×` faster), tokens `7,307 → 1,574` (`4.64×` fewer), with confidence-gated RRF fusion preventing noisy negative logits from degrading code search.
 - **Unified `[0, 1]` search `score` scale**: `score` is always normalized to `[0, 1]` whether reranking is on or off (raw `rrf_score` and `rerank_score` remain preserved on every hit).
 - **Auto-prefer installed 4D ANE models & HTTP 8K stateful support**: `serve`/`mcp`/`index`/`search` automatically prefer `bge-small-en-v1.5-ane4d` and `ms-marco-minilm-l6-ane4d` when installed (explicit flags always win; clean fallback to 3D). `serve --embed-model qwen3-embedding-0.6b-8k-fp16` serves 8K stateful `MLState` embeddings over `POST /v1/embeddings` (single-concurrency `Mutex`, `max_batch=8`, `256 KB`/input cap, bounded queue `MAX_STATEFUL_HTTP_QUEUED=4` returning `HTTP 429` when full, and clear `HTTP 400` on `/v1/search`).
-- **Streaming workspace indexing & 1M-chunk `IVF-Flat + mmap` scaling (`bench/results/index_scale_m4.json`, `bench/results/ivf_1m_m4.json`)**: `index_workspace` commits in bounded SQLite transactions (`64` files or `512` chunks per batch, clearing in-memory buffers + logging progress, crash-resumable via `blake3` hashes). Up to `100,000` chunks uses a contiguous row-major `f32` vector cache with **Apple Accelerate `cblas_sgemv` (AMX/NEON)**, zero-`O(N)`-alloc top-K selection, and **FTS5 subquery `LIMIT`-before-`JOIN`**:
+
+### Streaming Workspace Indexing & `IVF-Flat + mmap` v2 (`bench/results/index_scale_m4.json`, `bench/results/ivf_real_m4.json`, `bench/results/ivf_1m_m4.json`)
+
+- `index_workspace` commits in bounded SQLite transactions (`64` files or `512` chunks per batch, clearing in-memory buffers + logging progress, crash-resumable via `blake3` hashes). Up to `100,000` chunks uses a contiguous row-major `f32` vector cache with **Apple Accelerate `cblas_sgemv` (AMX/NEON)**, zero-`O(N)`-alloc top-K selection, and **FTS5 subquery `LIMIT`-before-`JOIN`**:
   - `10,000 chunks`: `15.2 MB` DB / `14.6 MB` cache, vector-only **`p50 = 0.27 ms`** (`p95 = 0.45 ms`), hybrid **`p50 = 0.73 ms`** (`p95 = 1.71 ms`, down from `5.20 ms` / `2.71 ms`)
   - `50,000 chunks`: `64.4 MB` DB / `73.2 MB` cache, vector-only **`p50 = 1.70 ms`** (`p95 = 3.48 ms`), hybrid **`p50 = 3.28 ms`** (`p95 = 5.66 ms`, down from `26.02 ms` / `13.22 ms`)
   - `100,000 chunks`: `127.5 MB` DB / `146.5 MB` cache, vector-only **`p50 = 2.99 ms`** (`p95 = 3.38 ms`), hybrid **`p50 = 6.25 ms`** (`p95 = 6.67 ms`, down from `45.20 ms` / `26.73 ms`)
-  - **`IVF-Flat + mmap` v2 (pure-Rust, zero external deps, `ANEIVF01` FP16 + `db_generation` header + atomic rename + background rebuild)**: writes bump SQLite `index_generation` without deleting `.ivf` or blocking `search()`; stale snapshots skip deleted rows (zero ghost hits) and rebuild on a background thread; FTS5 BM25 queries no longer hold vector/IVF locks.
-    - **Real code manifold (`bench/results/ivf_real_m4.json`, 49,900 indexed + 100 held-out Python chunks embedded on ANE, `K=256`, build `0.57 s`, `37.3 MB`):** `nprobe=16` **`p50=0.20 ms` / `p99=0.27 ms` / `Recall@10=0.9950`**; `nprobe=24` **`p50=0.30 ms` / `p99=0.48 ms` / `Recall@10=0.9990`** *(live delete check: `search_during_stale_ms=0.631`, zero ghost hits, bg rebuild synced `db_generation`)*.
-    - **1M synthetic-cluster scaling (`bench/results/ivf_1m_m4.json`, tight clusters `spread=0.06` — throughput/memory test, not a recall proxy):** built in `4.45 s` (`741.6 MB` on disk vs `48.01 ms` exact baseline); `nprobe=24` `p50=0.77 ms` / `p99=1.02 ms`.
+- **`IVF-Flat + mmap` v2 (pure-Rust, zero external deps, `ANEIVF01` FP16 + `db_generation` header + atomic rename + background rebuild)**: writes bump SQLite `index_generation` without deleting `.ivf` or blocking `search()`; stale snapshots skip deleted rows (zero ghost hits) and rebuild on a background thread; FTS5 BM25 queries no longer hold vector/IVF locks.
+  - **Real code manifold (`bench/results/ivf_real_m4.json`, 49,900 indexed + 100 held-out Python chunks embedded on ANE, `K=256`, build `0.57 s`, `37.3 MB`):** `nprobe=16` **`p50=0.20 ms` / `p99=0.27 ms` / `Recall@10=0.9950`**; `nprobe=24` **`p50=0.30 ms` / `p99=0.48 ms` / `Recall@10=0.9990`** *(live delete check: `search_during_stale_ms=0.631`, zero ghost hits, bg rebuild synced `db_generation`)*.
+  - **1M synthetic-cluster scaling (`bench/results/ivf_1m_m4.json`, tight clusters `spread=0.06` — throughput/memory test, not a recall proxy):** built in `4.45 s` (`741.6 MB` on disk vs `48.01 ms` exact baseline); `nprobe=24` `p50=0.77 ms` / `p99=1.02 ms`.
 - **`--interactive` GPU-load rate-limiter & `ScopedThreadQos` (`bench/results/interactive_contention_m4.json`)**: `ane-sidecar serve --interactive` applies `QOS_CLASS_UTILITY` via an RAII `ScopedThreadQos` guard (restoring the Tokio blocking pool thread's original QoS on drop) and rate-limits background throughput (`batch=1, pacing=5 ms`, ~`166 emb/s` cap) when GPU util `>= 45%`, power `>= 3.0 W`, or `thermal >= Fair`. In a warm-chassis `n=15` rotated M4 MPS test (`15 s` pre-warm, `thermal=fair`, solo median `1.022 TFLOPS`, mean `0.991 ± 0.150`): `normal` `b=8` = `-12.54%` (paired mean `-4.84%`, bg `310.5 emb/s`) vs `--interactive` = `-14.51%` (paired mean `-11.59%`, bg `141.8 emb/s`). *Honest takeaway: under warm-chassis `thermal=fair`, `--interactive` acts as a predictable throughput/heat cap rather than a proven foreground MPS speedup.*
 - **Hot-path Rust optimizations (Stage 1, zero new deps)**: per-slot `MLMultiArray` + `MLDictionaryFeatureProvider` reuse (`bge-small-en-v1.5-ane4d` `b1_s128` P50 `1.163 → 1.062 ms`, `0.0%` GPU / `0.01 W`; `ms-marco-minilm-l6-ane4d` `b8_s128` P50 `3.180 ms`, `2,464.6 pairs/s`), plus parallel `encode_batch_fast` tokenization with reusable flat scratch buffers for both embeddings and reranking.
 
-### 6. Stage 5 Credibility Benchmarks (`n=15` Alternating Rounds, Real Code Corpus & Ranking Parity)
+### Stage 5 Credibility Benchmarks (`n=15` Alternating Rounds, Real Code Corpus & Ranking Parity)
 
 Full tables & caveats in [`docs/ANE_ENGINEERING_NOTES.md`](docs/ANE_ENGINEERING_NOTES.md#12-stage-5-credibility-evidence--tokenizer-truncation-fix-verified-on-m4):
 
-- **One-command CLI suite (`bench/results/cli_h2h_m4.json`):** `./target/release/ane-sidecar bench --suite h2h --rounds 15 --out h2h_report.json` — on Apple M4 (`bge-small-en-v1.5-ane4d`), **`ANE b=8 s=128`** hits **`1,281.6 ± 23.8 emb/s`** (`0.770 ms/item` P50, **`0.12 W`** GPU, `99.6%` ANE ops) vs `GPU b=1 s=128` `100.2 ± 11.0 emb/s` (**`2.39 W`** GPU) and `CPU b=1 s=128` `261.2 ± 11.8 emb/s`.
+- **One-command CLI suite (`bench/results/cli_h2h_m4.json`):** `ane-sidecar bench --suite h2h --rounds 15 --out h2h_report.json` — on Apple M4 (`bge-small-en-v1.5-ane4d`), **`ANE b=8 s=128`** hits **`1,281.6 ± 23.8 emb/s`** (`0.770 ms/item` P50, **`0.12 W`** GPU, `99.6%` ANE ops) vs `GPU b=1 s=128` `100.2 ± 11.0 emb/s` (**`2.39 W`** GPU) and `CPU b=1 s=128` `261.2 ± 11.8 emb/s`.
 - **Real 512-chunk code-corpus H2H (`bench/results/stage5_h2h_m4.json`, `p50=319` tokens, `http_prompt_tokens_first_8_chunks: 2351`, `executed_kernel_dispatches: {'b8_s512': 232, 'b1_s256': 220, 'b4_s512': 8, 'b8_s256': 4}`):**
   - **Dynamic/bucketed `<=512` (`b=8`, now with real `b4_s512`/`b8_s512` kernels):** `ane-sidecar` HTTP ANE 4D FP16 **`91.9 ± 20.2 emb/s`** (**`0.27 W`** GPU) vs PyTorch MPS FP16 `33.9 ± 12.0 emb/s` (**`3.45 W`** GPU, **`2.71×` faster at `12.8×` lower GPU power**) vs FastEmbed ONNX CPU `8.3–10.4 emb/s` (**`8.84×–11.07×` faster**). *(Absolute numbers reflect concurrent host load; relative speedups held across runs.)*
   - **Fixed `s=128` control:** ANE 4D FP16 `b=8` **`772.6 ± 308.6 emb/s`** (`0.28 W` GPU) vs PyTorch MPS `122.2 ± 26.8 emb/s` (`3.33 W` GPU) vs FastEmbed ONNX CPU `27.4–29.6 emb/s`.
@@ -149,25 +201,20 @@ Full tables & caveats in [`docs/ANE_ENGINEERING_NOTES.md`](docs/ANE_ENGINEERING_
   - **Data-backed chunker tuning (Cut #1):** 3-tier real `crates/` A/B (`1400` vs `820` vs `460`) promoted **`balanced_820` (`600 / 820` chars)** as default — **`1.67×` faster** full-repo indexing (`25.57 s → 15.32 s`, `>256` tokens `84.3% → 19.2%`), **`+0.0100` `nDCG@10`** (`0.8718 → 0.8818`), and **`+0.0250` `Recall@10`** (`0.8750 → 0.9000`); `aggressive_460` tied wall time (`15.27 s`) while hurting `nDCG@10` (`0.8519`).
   - **Incremental `vector_cache` delta + 3-stage timing (Cuts #3–#4):** Writes patch an in-memory tombstone/delta buffer (`compact >= 2,000`) instead of reloading SQLite; 3-stage profile shows **`embed_ms` is `99.2%`** (`5,352.9 / 5,393.7 ms`) and `sqlite_commit_ms` is **`0.4%` (`23.4 ms`)**, so an async SQLite write pipeline is unnecessary.
 
----
+</details>
 
-## Setup & Quickstart
-
-First-time setup from source (Rust build + offline Python CoreML conversion) takes **several minutes**; subsequent startups load cached `.mlmodelc` artifacts in under a second. Prebuilt GitHub Release binaries ship on release tag push, and `ane-sidecar pull` requires published pre-converted bundles or `--url <tarball> --sha256 <hex>` (`--allow-unverified` opt-in for custom URLs without SHA-256).
-
-### Option A: One-line installer (macOS arm64, no Xcode required)
+<details>
+<summary><b>Build From Source, Offline Model Conversion & Homebrew</b></summary>
 
 ```bash
-./scripts/install.sh --with-int8
-```
+# Build from a local clone (CommandLineTools is enough — no Xcode needed)
+./scripts/install.sh --from-source --with-int8
 
-### Option B: Manual build & convert
+# Or install as a background LaunchAgent daemon
+curl -fsSL https://raw.githubusercontent.com/BGBGBGPHD/ane-sidecar/main/scripts/install.sh | sh -s -- --install-daemon
 
-```bash
-# 1. Build pure-Rust binary (CommandLineTools is enough — no Xcode needed)
+# Manual offline conversion via uv (Python is NOT required at runtime)
 cargo build --release
-
-# 2. Offline model conversion via uv (Python is NOT required at runtime)
 uv venv converter/.venv --python 3.12
 uv pip install --python converter/.venv/bin/python -e converter
 converter/.venv/bin/python converter/convert.py --model bge-small-en-v1.5
@@ -176,38 +223,13 @@ converter/.venv/bin/python converter/convert.py --model ms-marco-minilm-l6
 converter/.venv/bin/python converter/convert.py --model paraphrase-multilingual-minilm --local-files-only
 ```
 
-### Option C: Homebrew
+Homebrew formula: [`packaging/homebrew/ane-sidecar.rb`](packaging/homebrew/ane-sidecar.rb) (includes `service do` block for `brew services start ane-sidecar`).
 
-See [`packaging/homebrew/ane-sidecar.rb`](packaging/homebrew/ane-sidecar.rb) (includes `service do` block for `brew services start ane-sidecar`).
+</details>
 
 ---
 
-## Features & Commands
-
-```bash
-# Verify real ANE op placement (0 GPU ops)
-./target/release/ane-sidecar audit --model bge-small-en-v1.5 --compute ane
-
-# Live terminal monitor (GPU Watts, GPU %, memory, server stats, models)
-./target/release/ane-sidecar top
-
-# Index & hybrid-search any repo (f16 vector cache + FTS5 BM25 + RRF + batched ANE rerank)
-./target/release/ane-sidecar index .
-./target/release/ane-sidecar search "MLComputePlan neural engine audit" --path . --top-k 5
-
-# Start daemon + live Web Dashboard at http://127.0.0.1:8765/dashboard
-./target/release/ane-sidecar serve --host 127.0.0.1 --port 8765 --watch .
-
-# One-command MCP setup for Claude Code / Cursor / Codex
-./target/release/ane-sidecar install-mcp --client claude-code --workspace .
-./target/release/ane-sidecar install-mcp --client cursor --workspace .
-./target/release/ane-sidecar install-mcp --client codex --workspace .
-
-# Run full 9-point API & MCP smoke test against a running server
-./examples/curl_demo.sh http://127.0.0.1:8765
-```
-
-### HTTP Endpoints (`http://127.0.0.1:8765`)
+## HTTP Endpoints (`http://127.0.0.1:8765`)
 
 | Route | Purpose |
 | :--- | :--- |
@@ -224,7 +246,7 @@ See [`packaging/homebrew/ane-sidecar.rb`](packaging/homebrew/ane-sidecar.rb) (in
 - **Localhost CORS & `Host` protection** enabled by default (binds to `127.0.0.1:8765`).
 - **Workspace sandboxing:** Pass `--allow-root <dir>` to restrict `/v1/search` and MCP file/index access to approved directories.
 - **HTTP `/mcp` disabled by default:** Stdio MCP (`ane-sidecar mcp`) is always enabled; enable HTTP `POST /mcp` only with `--enable-http-mcp --auth-token <token>`.
-- **Bundle integrity:** `ane-sidecar pull --url <tarball> --sha256 <hex>` verifies SHA-256 checksums; custom URLs without a digest require explicit `--allow-unverified`.
+- **Bundle integrity:** `ane-sidecar pull` verifies `SHA256SUMS.txt` automatically; custom `--url` downloads without `--sha256 <hex>` require explicit `--allow-unverified`.
 
 ---
 
