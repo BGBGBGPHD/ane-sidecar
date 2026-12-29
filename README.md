@@ -16,7 +16,7 @@
 
 `ane-sidecar` is a Rust daemon for Apple Silicon that runs embeddings, cross-encoder reranking, and hybrid codebase search on the Apple Neural Engine (ANE). It needs no Xcode and no Python at runtime, leaving the Metal GPU available for local LLMs, rendering, or games.
 
-Apple's `MLComputePlan` audit reports 0 GPU ops on the shipped models, with up to 99.78% of ops placed on the ANE for 4D Conv2d builds. An optional, sudo-free `libIOReport.dylib` sampler reports 0.12 to 0.41 W of GPU power during ANE inference, compared with 2.4 to 5.2 W on Metal GPU (roughly 7x to 13x lower). The server exposes OpenAI-compatible HTTP endpoints (`/v1/embeddings` with Matryoshka `dimensions` and `base64`, `/v1/rerank`, `/v1/search`), an MCP server for Claude Code, Cursor, Codex, and Trae (stdio enabled by default; HTTP `POST /mcp` off unless started with `--enable-http-mcp --auth-token <token>`), a built-in web dashboard at `http://127.0.0.1:8765/dashboard`, and a terminal monitor (`ane-sidecar top`).
+Apple's `MLComputePlan` audit reports 0 GPU ops on the shipped models, with up to 99.78% of ops placed on the ANE for 4D Conv2d builds. An optional, sudo-free `libIOReport.dylib` sampler reports 0.12 to 0.41 W of GPU power during ANE inference, compared with 2.4 to 5.2 W on Metal GPU (roughly 7x to 13x lower). The server exposes OpenAI-compatible HTTP endpoints (`/v1/embeddings` with Matryoshka `dimensions` and `base64`, `/v1/rerank`, `/v1/search`), an 11-tool MCP server over a shared local daemon for Antigravity, WorkBuddy, Codex, VS Code, Claude Code, Cursor, and Trae (stdio enabled by default; HTTP `POST /mcp` off unless started with `--enable-http-mcp --auth-token <token>`), a built-in web dashboard at `http://127.0.0.1:8765/dashboard`, and a terminal monitor (`ane-sidecar top`).
 
 > Inference and auditing use only public CoreML APIs. The `libIOReport.dylib` GPU power sampler is optional; its fallback handles missing libraries, symbols, or channels (not undocumented future macOS ABI changes), and you can disable it at runtime with `ANE_SIDECAR_DISABLE_IOREPORT=1` or at build time with `--no-default-features`.
 >
@@ -231,6 +231,52 @@ Homebrew formula: [`packaging/homebrew/ane-sidecar.rb`](packaging/homebrew/ane-s
 
 </details>
 
+## IDE and agent integration
+
+### Shared daemon and thin MCP proxy
+
+By default, `ane-sidecar mcp` runs as a thin stdio proxy over an owner-only (`0600`) Unix domain socket at `~/.ane-sidecar/daemon.sock` (override with `--daemon-sock <path>` or `ANE_SIDECAR_DAEMON_SOCK`). When no daemon is listening, the proxy spawns one in the background with automatic port fallback. Multiple IDE windows and agent sessions share a single loaded CoreML model, micro-batcher, and per-workspace file watcher registered via `ane/register_workspace` (exposed on the Unix socket only). Pass `--standalone` (or set `ANE_SIDECAR_MCP_STANDALONE=1`) to run an isolated in-process MCP stdio server instead.
+
+### MCP tools (11 tools)
+
+| Tool | Purpose and main parameters |
+| :--- | :--- |
+| `ane_search` | Hybrid vector, FTS5 BM25, and ANE rerank search (`query`, `path`, `top_k`, `use_rerank`, `path_glob`, `lang`, `git_modified_only`). |
+| `ane_pack_context` | Retrieves matching spans, merges adjacent ranges, hydrates lines from disk, and packs snippets plus optional shared memories within `max_tokens` (default `4000`, range `256` to `32000`; `include_memories` reserves up to 15% of the budget). Supports `path_glob`, `lang`, `git_modified_only`, and `use_rerank`. |
+| `ane_remember` | Saves a persistent semantic memory (`content`, `scope` defaulting to `project` or `global`, `tags`, `source`) shared across agents. |
+| `ane_recall` | Searches shared memories with hybrid vector, BM25, recency boost, and optional ANE reranking (`query`, `scope`, `tags`, `top_k`, `use_rerank`). |
+| `ane_forget` | Deletes memories by `id`, `scope`, `tag`, or `older_than_days`. Unfiltered deletion requires `confirm_all: true`. |
+| `ane_find_similar` | Finds semantically similar code chunks from a reference slice (`file`, `start_line`, `end_line`, `path`, `top_k`, `exclude_same_file`, `path_glob`, `lang`). |
+| `ane_search_images` | Text-to-image semantic search over `dir` (`query`, `dir`, `top_k`, `model` defaulting to `clip-vit-base-patch32`). Loads CLIP lazily on first call. |
+| `ane_index_path` | Incrementally indexes a local directory on the ANE (`path`). |
+| `ane_rerank` | Scores candidate passages with the ANE cross-encoder (`query`, `documents`, `top_n`). |
+| `ane_status` | Reports loaded models, `MLComputePlan` ANE coverage, live GPU utilization, watched workspaces, index counts, and memory counts. |
+| `ane_audit` | Returns cached or fresh `MLComputePlan` JSON for loaded embedder and reranker models. |
+
+### Cross-agent shared semantic memory
+
+`ane_remember`, `ane_recall`, and `ane_forget` write to a single local SQLite WAL database at `~/.ane-sidecar/memories.db` (override with `ANE_SIDECAR_MEMORY_DB`) with FTS5 full-text search and `f16` embeddings. Antigravity, WorkBuddy, Codex, and VS Code can read and update the same `project` or `global` notes without uploading them. Exact duplicate writes merge tags instead of creating duplicate rows, and switching embedding models automatically re-embeds stored memories in place.
+
+### Client setup
+
+```bash
+# Configure MCP for detected clients (supports antigravity/agy, workbuddy/wb, codex, vscode/vs-code, claude-code, cursor, trae, all)
+ane-sidecar install-mcp --client all --workspace . --dry-run
+ane-sidecar install-mcp --client all --workspace .
+
+# Install the shared SKILL.md into Antigravity, WorkBuddy, and Codex
+ane-sidecar install-skill --client all
+
+# Install the Antigravity native plugin (plugin.json, mcp_config.json, hooks.json, rules/AGENTS.md, skills/ane-sidecar/SKILL.md)
+ane-sidecar install-plugin --workspace .
+```
+
+`install-mcp` writes `~/.gemini/config/mcp_config.json` for Antigravity, `~/.workbuddy-ai/mcp.json` for WorkBuddy, merges `[mcp_servers.ane-sidecar]` into `~/.codex/config.toml` for Codex, and merges `"servers"` with `"type": "stdio"` into `.vscode/mcp.json` for VS Code. Reference templates are in [`examples/`](examples/).
+
+The checked-in Antigravity plugin lives in [`plugins/ane-sidecar/`](plugins/ane-sidecar/). Its `SessionStart` hook runs `scripts/session_register.sh` to register the active workspace with the shared daemon automatically.
+
+The zero-dependency VS Code extension lives in [`editors/vscode/`](editors/vscode/README.md). It connects directly to `~/.ane-sidecar/daemon.sock`, shows live ANE coverage, GPU watts, watched workspaces, chunk count, and memory count in the status bar, and registers commands for Semantic Search, Pack Context to Clipboard, Find Similar Code (also in the editor right-click menu when text is selected), Recall and Remember Shared Memory, Open Web Dashboard, Show MLComputePlan Audit, and Start Shared Daemon.
+
 ## HTTP endpoints (`http://127.0.0.1:8765`)
 
 | Route | Purpose |
@@ -245,14 +291,16 @@ Homebrew formula: [`packaging/homebrew/ane-sidecar.rb`](packaging/homebrew/ane-s
 
 ### Security defaults
 
-The server binds to `127.0.0.1:8765` with localhost CORS and `Host` checks enabled. By default, `ane-sidecar mcp` connects as a thin stdio proxy over an owner-only (`0600`) Unix domain socket (`~/.ane-sidecar/daemon.sock`) to a single shared daemon (auto-starting it in the background when missing) so multiple IDE windows and agents share one loaded model, batcher, and per-workspace file watcher. Pass `--standalone` for an isolated in-process MCP server. MCP exposes 11 tools: filtered `ane_search` (`path_glob`, `lang`, `git_modified_only`), token-budget `ane_pack_context`, cross-agent shared semantic memory (`ane_remember`, `ane_recall`, `ane_forget` in `~/.ane-sidecar/memories.db` with automatic model-switch re-embedding), `ane_find_similar`, lazy `CLIP-ViT-B/32` `ane_search_images`, `ane_index_path`, `ane_rerank`, `ane_status`, and `ane_audit`. Pass `--allow-root <dir>` to restrict `/v1/search` and MCP file or index access to specific directories. Stdio MCP (`ane-sidecar mcp`) is always on; HTTP `POST /mcp` stays off unless you pass `--enable-http-mcp --auth-token <token>`. `ane-sidecar pull` verifies `SHA256SUMS.txt` automatically, and custom `--url` downloads without `--sha256 <hex>` require `--allow-unverified`.
+The server binds to `127.0.0.1:8765` with localhost CORS and `Host` checks enabled. The shared MCP daemon socket (`~/.ane-sidecar/daemon.sock`) uses owner-only `0600` permissions, and `ane/register_workspace` is accepted only on that Unix socket (HTTP `POST /mcp` rejects it with `-32601`). Pass `--allow-root <dir>` to restrict `/v1/search` and MCP filesystem tools (`ane_search`, `ane_pack_context`, `ane_find_similar`, `ane_search_images`, `ane_index_path`) to approved directories. Stdio MCP (`ane-sidecar mcp`) is always enabled; HTTP `POST /mcp` stays off unless started with `--enable-http-mcp --auth-token <token>`. `ane-sidecar pull` verifies `SHA256SUMS.txt` automatically, and custom `--url` downloads without `--sha256 <hex>` require `--allow-unverified`.
 
 ## Documentation
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): crate graph, Mermaid dataflow, locking invariants, handle pool
 - [`docs/ANE_ENGINEERING_NOTES.md`](docs/ANE_ENGINEERING_NOTES.md): M4 ANE issues and fixes
 - [`docs/MODELS.md`](docs/MODELS.md): model presets, FP16 vs W8A16 guide, custom HF conversion
-- [`examples/`](examples/): OpenAI Python SDK, LangChain, LlamaIndex, MCP JSON configs, `curl_demo.sh`
+- [`plugins/ane-sidecar/`](plugins/ane-sidecar/): Antigravity native plugin bundle (MCP config, `SessionStart` hook, rules, skill)
+- [`editors/vscode/README.md`](editors/vscode/README.md): zero-dependency VS Code extension guide
+- [`examples/`](examples/): OpenAI Python SDK, LangChain, LlamaIndex, MCP configs (`vscode_mcp.json`, `codex_mcp.toml`, `antigravity_workbuddy_mcp.json`, `cursor_mcp.json`, `claude_code_mcp.json`), `curl_demo.sh`
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`SECURITY.md`](SECURITY.md)
 
 ## License

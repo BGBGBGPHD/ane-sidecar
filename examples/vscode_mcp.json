@@ -1,0 +1,13 @@
+{
+  "servers": {
+    "ane-sidecar": {
+      "type": "stdio",
+      "command": "ane-sidecar",
+      "args": [
+        "mcp",
+        "--workspace",
+        "${workspaceFolder}"
+      ]
+    }
+  }
+}

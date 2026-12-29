@@ -16,7 +16,7 @@
 
 `ane-sidecar` 是一个用 Rust 写的 Apple Silicon 本地推理与检索服务。它把 Embedding、Rerank 和本地混合代码检索放到 Apple Neural Engine（ANE）上跑，运行时不依赖 Xcode 也不依赖 Python，把 Metal GPU 留给本地大模型、渲染或游戏。
 
-内置的 `MLComputePlan` 审计在已导出模型上报告 0 个 GPU 算子，4D Conv2d 版本的 ANE 算子占比最高到 99.78%。可选的免 sudo `libIOReport.dylib` 采样显示，ANE 推理时 GPU 功耗在 0.12 到 0.41 W 之间，而 Metal GPU 模式在 2.4 到 5.2 W 之间（低约 7 到 13 倍）。服务提供兼容 OpenAI 的 HTTP 接口（`/v1/embeddings` 支持 Matryoshka `dimensions` 和 `base64`，另有 `/v1/rerank`、`/v1/search`），也支持通过 MCP 接入 Claude Code、Cursor、Codex 和 Trae（stdio 默认开启，HTTP `POST /mcp` 需显式加 `--enable-http-mcp --auth-token <token>` 才开启）。另带一个内嵌网页 Dashboard（`http://127.0.0.1:8765/dashboard`）和终端监控命令 `ane-sidecar top`。
+内置的 `MLComputePlan` 审计在已导出模型上报告 0 个 GPU 算子，4D Conv2d 版本的 ANE 算子占比最高到 99.78%。可选的免 sudo `libIOReport.dylib` 采样显示，ANE 推理时 GPU 功耗在 0.12 到 0.41 W 之间，而 Metal GPU 模式在 2.4 到 5.2 W 之间（低约 7 到 13 倍）。服务提供兼容 OpenAI 的 HTTP 接口（`/v1/embeddings` 支持 Matryoshka `dimensions` 和 `base64`，另有 `/v1/rerank`、`/v1/search`），也通过共享本地守护进程提供包含 11 个工具的 MCP 服务，支持 Antigravity、WorkBuddy、Codex、VS Code、Claude Code、Cursor 和 Trae（stdio 默认开启，HTTP `POST /mcp` 需显式加 `--enable-http-mcp --auth-token <token>` 才开启）。另带一个内嵌网页 Dashboard（`http://127.0.0.1:8765/dashboard`）和终端监控命令 `ane-sidecar top`。
 
 > 推理与审计只调用公开的 CoreML API。`libIOReport.dylib` 仅用于可选的免 sudo 功耗采样，降级逻辑覆盖库、符号或通道缺失（不覆盖未来 macOS 未公开 ABI 变更）；运行期可用 `ANE_SIDECAR_DISABLE_IOREPORT=1` 关闭，编译期可加 `--no-default-features` 彻底剔除。
 >
@@ -230,6 +230,52 @@ Homebrew Formula 在 [`packaging/homebrew/ane-sidecar.rb`](packaging/homebrew/an
 
 </details>
 
+## IDE 与 Agent 集成
+
+### 共享守护进程与轻量 MCP 代理
+
+`ane-sidecar mcp` 默认以轻量 stdio 代理模式运行，通过仅限当前用户的 `0600` Unix Domain Socket `~/.ane-sidecar/daemon.sock` 连接本地共享守护进程（可用 `--daemon-sock <path>` 或 `ANE_SIDECAR_DAEMON_SOCK` 修改路径）。后台还没有守护进程时，代理会自动拉起一个并自动回退可用端口。多个 IDE 窗口和 Agent 会话共用同一份模型内存、微批调度队列，以及通过 `ane/register_workspace`（仅限 UDS）注册的多工作区文件监听。需要单进程隔离运行时，传 `--standalone` 或设置 `ANE_SIDECAR_MCP_STANDALONE=1`。
+
+### MCP 工具列表（11 个）
+
+| 工具 | 用途与主要参数 |
+| :--- | :--- |
+| `ane_search` | 混合向量、FTS5 BM25 和 ANE 精排检索（`query`、`path`、`top_k`、`use_rerank`、`path_glob`、`lang`、`git_modified_only`）。 |
+| `ane_pack_context` | 按相关性检索并合并相邻代码段，从磁盘回读原文，按 `max_tokens`（默认 `4000`，范围 `256` 到 `32000`）打包输出。支持 `path_glob`、`lang`、`git_modified_only`、`use_rerank`；`include_memories` 会预留最多 15% 预算给共享记忆。 |
+| `ane_remember` | 写入跨 Agent 共享的本地语义记忆（`content`、`scope` 默认 `project` 或 `global`、`tags`、`source`）。 |
+| `ane_recall` | 用混合向量、BM25、时间新鲜度加权和可选 ANE 精排检索共享记忆（`query`、`scope`、`tags`、`top_k`、`use_rerank`）。 |
+| `ane_forget` | 按 `id`、`scope`、`tag` 或 `older_than_days` 删除记忆；不带过滤条件清空全部时必须显式传 `confirm_all: true`。 |
+| `ane_find_similar` | 根据给定文件和行号范围查找语义相近的代码块（`file`、`start_line`、`end_line`、`path`、`top_k`、`exclude_same_file`、`path_glob`、`lang`）。 |
+| `ane_search_images` | 在指定目录 `dir` 下做文搜图（`query`、`dir`、`top_k`、`model` 默认 `clip-vit-base-patch32`），首次调用时按需懒加载 CLIP。 |
+| `ane_index_path` | 在 ANE 上增量索引指定本地目录（`path`）。 |
+| `ane_rerank` | 用 ANE 交叉编码器对候选文档重排打分（`query`、`documents`、`top_n`）。 |
+| `ane_status` | 返回已加载模型、`MLComputePlan` ANE 占比、实时 GPU 利用率、监听工作区、索引条数和记忆条数。 |
+| `ane_audit` | 返回已加载 Embedding 与 Reranker 模型的缓存或实时 `MLComputePlan` JSON。 |
+
+### 跨 Agent 共享本地语义记忆
+
+`ane_remember`、`ane_recall` 和 `ane_forget` 共用本地 SQLite WAL 数据库 `~/.ane-sidecar/memories.db`（可用 `ANE_SIDECAR_MEMORY_DB` 覆盖），内置 FTS5 全文索引和 `f16` 向量存储。Antigravity、WorkBuddy、Codex 和 VS Code 可以读写同一批 `project` 或 `global` 记忆，数据留在本机。内容完全相同的记忆写入时会自动合并标签；切换 Embedding 模型后，库内已有记忆会自动重新嵌入。
+
+### 各客户端配置
+
+```bash
+# 为已安装的客户端写入 MCP 配置（支持 antigravity/agy、workbuddy/wb、codex、vscode/vs-code、claude-code、cursor、trae、all）
+ane-sidecar install-mcp --client all --workspace . --dry-run
+ane-sidecar install-mcp --client all --workspace .
+
+# 安装共享 SKILL.md 到 Antigravity、WorkBuddy 和 Codex
+ane-sidecar install-skill --client all
+
+# 安装 Antigravity 原生 Plugin（包含 plugin.json、mcp_config.json、hooks.json、rules/AGENTS.md、skills/ane-sidecar/SKILL.md）
+ane-sidecar install-plugin --workspace .
+```
+
+`install-mcp` 会把 Antigravity 写到 `~/.gemini/config/mcp_config.json`，把 WorkBuddy 写到 `~/.workbuddy-ai/mcp.json`，向 Codex 的 `~/.codex/config.toml` 合并 `[mcp_servers.ane-sidecar]`，向 VS Code 的 `.vscode/mcp.json` 合并 `"servers"` 与 `"type": "stdio"`。手动配置模板放在 [`examples/`](examples/)。
+
+Antigravity 原生 Plugin 源码在 [`plugins/ane-sidecar/`](plugins/ane-sidecar/)，其中的 `SessionStart` hook 会执行 `scripts/session_register.sh`，在会话启动时把当前工作区注册到共享守护进程。
+
+零外部依赖的 VS Code 扩展在 [`editors/vscode/`](editors/vscode/README.md)。它直连 `~/.ane-sidecar/daemon.sock`，在状态栏显示 ANE 算子占比、GPU 功耗、监听工作区数、索引块数和记忆数，并提供 Semantic Search、Pack Context to Clipboard、Find Similar Code（选中代码时也会出现在右键菜单）、Recall/Remember Shared Memory、Open Web Dashboard、Show MLComputePlan Audit 和 Start Shared Daemon 命令。
+
 ## HTTP 接口（`http://127.0.0.1:8765`）
 
 | 路由 | 用途 |
@@ -244,14 +290,16 @@ Homebrew Formula 在 [`packaging/homebrew/ane-sidecar.rb`](packaging/homebrew/an
 
 ### 默认安全策略
 
-服务默认只绑定 `127.0.0.1:8765`，启用 localhost CORS 和 `Host` 校验。`ane-sidecar mcp` 默认作为轻量 stdio 代理，通过仅限当前用户的 `0600` Unix Domain Socket（`~/.ane-sidecar/daemon.sock`）连到同一个共享 daemon（未启动时自动在后台拉起），让多个 IDE 窗口和 Agent 共享一份模型内存、批处理队列和按工作区动态托管的文件监听；如需单进程隔离运行可加 `--standalone`。MCP 共暴露 11 个工具：带过滤的 `ane_search`（支持 `path_glob`、`lang`、`git_modified_only`）、按 token 预算打包的 `ane_pack_context`、跨 Agent 共享本地语义记忆（`ane_remember`、`ane_recall`、`ane_forget`，存储在 `~/.ane-sidecar/memories.db`，切换模型时自动重嵌入）、`ane_find_similar`、懒加载 `CLIP-ViT-B/32` 的 `ane_search_images`、`ane_index_path`、`ane_rerank`、`ane_status` 和 `ane_audit`。传 `--allow-root <dir>` 可以把 `/v1/search` 和 MCP 的文件/索引访问限制在指定目录里。stdio MCP（`ane-sidecar mcp`）始终开启；HTTP `POST /mcp` 默认关闭，需要显式传入 `--enable-http-mcp --auth-token <token>` 才会打开。`ane-sidecar pull` 会自动校验 `SHA256SUMS.txt`；自定义 `--url` 如果没传 `--sha256 <hex>`，必须显式加上 `--allow-unverified`。
+服务默认只绑定 `127.0.0.1:8765`，启用 localhost CORS 和 `Host` 校验。共享 MCP 守护进程的 Unix Domain Socket（`~/.ane-sidecar/daemon.sock`）权限固定为 `0600`，控制方法 `ane/register_workspace` 只允许通过该 socket 调用（HTTP `POST /mcp` 会返回 `-32601`）。传 `--allow-root <dir>` 可以把 `/v1/search` 和 MCP 文件工具（`ane_search`、`ane_pack_context`、`ane_find_similar`、`ane_search_images`、`ane_index_path`）限制在指定目录里。stdio MCP（`ane-sidecar mcp`）始终开启；HTTP `POST /mcp` 默认关闭，需要显式传入 `--enable-http-mcp --auth-token <token>` 才会打开。`ane-sidecar pull` 会自动校验 `SHA256SUMS.txt`；自定义 `--url` 如果没传 `--sha256 <hex>`，必须显式加上 `--allow-unverified`。
 
 ## 更多文档
 
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)：crate 结构、Mermaid 数据流、锁不变量与 handle pool
 - [`docs/ANE_ENGINEERING_NOTES.md`](docs/ANE_ENGINEERING_NOTES.md)：M4 ANE 问题与修复记录
 - [`docs/MODELS.md`](docs/MODELS.md)：模型预设、FP16 与 W8A16 对比、自定义 HF 转换
-- [`examples/`](examples/)：OpenAI Python SDK、LangChain、LlamaIndex、MCP JSON 配置和 `curl_demo.sh`
+- [`plugins/ane-sidecar/`](plugins/ane-sidecar/)：Antigravity 原生 Plugin（MCP 配置、`SessionStart` hook、规则和 Skill）
+- [`editors/vscode/README.md`](editors/vscode/README.md)：零依赖 VS Code 扩展说明
+- [`examples/`](examples/)：OpenAI Python SDK、LangChain、LlamaIndex、MCP 配置模板（`vscode_mcp.json`、`codex_mcp.toml`、`antigravity_workbuddy_mcp.json`、`cursor_mcp.json`、`claude_code_mcp.json`）和 `curl_demo.sh`
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) 和 [`SECURITY.md`](SECURITY.md)
 
 ## 开源协议

@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "ane-sidecar": {
+      "command": "ane-sidecar",
+      "args": [
+        "mcp",
+        "--workspace",
+        "."
+      ]
+    }
+  }
+}

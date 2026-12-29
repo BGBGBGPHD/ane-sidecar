@@ -52,9 +52,10 @@ flowchart TD
 flowchart LR
     subgraph Ingress["Client Ingress"]
         HTTP["HTTP OpenAI API (axum: /v1/embeddings, /v1/rerank, /v1/search, /v1/ane/audit, /v1/stats, /v1/catalog, /health)"]
-        MCP["MCP Server (JSON-RPC 2.0 stdio; opt-in POST /mcp)"]
+        PROXY["MCP Clients (stdio proxy, Antigravity plugin, VS Code ext) -> 0600 UDS daemon.sock"]
+        MCP["MCP Server (11 tools, JSON-RPC 2.0 UDS/stdio; opt-in POST /mcp)"]
         DASH["Embedded Dashboard (/ and /dashboard)"]
-        FS["Local Workspace + 400ms Debounced Watcher (notify + ignore)"]
+        FS["Local Workspace + Multi-Workspace 400ms Watchers (notify + ignore)"]
     end
 
     subgraph Engine["ane-engine & ane-server: Batching & Tokenization"]
@@ -70,17 +71,20 @@ flowchart LR
         AUDIT["MLComputePlan Auditor (AUDIT_LOCK) & 1s Background Telemetry"]
     end
 
-    subgraph Index["ane-index: Hybrid Retrieval Store"]
+    subgraph Index["ane-index: Hybrid Retrieval & Memory Store"]
         SQL["SQLite WAL (chunks, files, meta + index_generation, f16 BLOB embeddings)"]
+        MEM["MemoryStore (~/.ane-sidecar/memories.db: WAL + FTS5 + f16 vectors)"]
         VCACHE["Flat f32 VectorCache (cblas_sgemv + delta/tombstone <= 100K)"]
         IVF["MmapIvfIndex v2 (ANEIVF01 FP16 + db_generation > 100K)"]
         FTS["SQLite FTS5 BM25 (stopword + AND-first/OR-backfill, LIMIT-before-JOIN)"]
-        RRF["Reciprocal Rank Fusion (k=60 + confidence-gated rerank -> [0, 1])"]
+        RRF["RRF (k=60 + rerank -> [0, 1]) & pack_context (disk hydrate + 15% memory)"]
     end
 
     HTTP --> BATCH --> TOK
+    PROXY --> MCP
     MCP --> TOK
     MCP --> RRF
+    MCP --> MEM
     DASH --> AUDIT
     FS -->|"balanced_820 chunk + blake3 diff"| TOK
 
@@ -104,6 +108,15 @@ flowchart LR
 3. **Keyword BM25 (Top 30, outside vector/IVF locks):** `vector_cache` and `ivf_index` guards are released before running FTS5. `build_fts_queries` filters English/code stopwords and 1-char non-CJK tokens, ranks the top `MAX_FTS_TERMS = 8` identifiers, and executes an `AND` query on the top `MAX_FTS_AND_TERMS = 3` terms first, backfilling with `OR` only if fewer than `BM25_TOP_K = 30` rows matched. SQLite applies `LIMIT` inside a subquery before joining `chunks`. Cosine scores for BM25 hits outside the top-30 vector pool are backfilled from cache or SQLite.
 4. **RRF Fusion (Top 20):** Merges both ranked lists with Reciprocal Rank Fusion (`RRF_K = 60.0`), producing a candidate pool of `max(RRF_CANDIDATE_POOL, top_k)` (`RRF_CANDIDATE_POOL = 20`, capped at `MAX_RERANK_CANDIDATES = 32` when reranking).
 5. **Cross-Encoder Reranking (Optional):** When `use_rerank` is true and a reranker is loaded, each candidate snippet is windowed to `RERANK_MAX_CHARS = 380` (with `RERANK_HEADER_MAX_CHARS = 80` header budget), scored in parallel batches on ANE, and combined via confidence-gated RRF fusion (`RERANK_BASE_WEIGHT = 0.35`, gated on `max_logit` and `logit_spread`) so noisy negative logits do not degrade code search. Final `score` is always normalized to `[0, 1]` while preserving raw `rrf_score` and `rerank_score`.
+
+### Shared UDS MCP Daemon, Cross-Agent Memory & IDE Integrations
+
+- **Shared Unix Domain Socket Daemon (`crates/ane-server/src/mcp.rs`):** `ane-sidecar serve` binds an owner-only (`0o600`) socket at `~/.ane-sidecar/daemon.sock` (override via `--daemon-sock` or `ANE_SIDECAR_DAEMON_SOCK`). By default, `ane-sidecar mcp` runs `run_mcp_uds_proxy` (auto-spawning a detached daemon with port fallback if missing) so multiple IDE windows and agents share one loaded CoreML model, batcher, and dynamic `watched_workspaces` registry. Each UDS connection maintains an isolated `session_default_workspace` and registers roots via the UDS-only `ane/register_workspace` method (rejected with `-32601` over HTTP `POST /mcp`). Pass `--standalone` or `ANE_SIDECAR_MCP_STANDALONE=1` for an isolated in-process MCP server.
+- **Cross-Agent `MemoryStore` (`crates/ane-index/src/memory.rs`):** Stores persistent `project` and `global` semantic memories in `~/.ane-sidecar/memories.db` (override via `ANE_SIDECAR_MEMORY_DB`) using SQLite WAL + FTS5 + `f16` vectors. Exact-content writes deduplicate and merge tags, recall applies hybrid vector + BM25 + recency boost + optional ANE reranking, `forget` refuses unfiltered wipes without `confirm_all: true`, and switching embedding models or dimensions automatically re-embeds stored rows in place.
+- **Token-Budget Context Packer (`crates/ane-index/src/packer.rs`):** `ane_pack_context` runs filtered hybrid retrieval (`path_glob` zero-dep glob matching, `lang` aliases, `git_modified_only`), merges adjacent or overlapping line spans, hydrates exact lines from disk, reserves up to 15% of `max_tokens` (`256..=32000`, default `4000`) for relevant shared memories, and packs strictly within budget.
+- **Code Similarity & Lazy Multimodal Search:** `IndexStore::find_similar_by_vector` backs `ane_find_similar` using a snippet slice's ANE embedding. `AppState` holds a lazily initialized `AneClipEngine` slot so `ane_search_images` loads `clip-vit-base-patch32` on first call with zero idle memory overhead.
+- **Antigravity Native Plugin (`plugins/ane-sidecar/`):** Packages `plugin.json`, `mcp_config.json`, root `hooks.json` (`SessionStart` running `scripts/session_register.sh` to register the active workspace on `daemon.sock`), `rules/AGENTS.md`, and `skills/ane-sidecar/SKILL.md`, installed via `ane-sidecar install-plugin`.
+- **Zero-Dependency VS Code Extension (`editors/vscode/`):** Connects directly to `~/.ane-sidecar/daemon.sock` using Node's built-in `net.createConnection` JSON-RPC client (`src/udsClient.js`) to drive live status bar telemetry and commands for Semantic Search, Pack Context to Clipboard, Find Similar Code, Recall/Remember Shared Memory, Open Web Dashboard, Show Audit, and Start Shared Daemon.
 
 ---
 
@@ -246,7 +259,7 @@ For corpora exceeding `DEFAULT_IVF_THRESHOLD = 100_000` chunks, `MmapIvfIndex` s
 - **Bundle Integrity Verification:** `ane-sidecar pull` fetches and verifies `SHA256SUMS.txt` automatically from GitHub Releases `models-v1` (or `ANE_SIDECAR_MODEL_BASE_URL` / `--repo`). Custom `--url` downloads without `--sha256 <hex>` are rejected unless `--allow-unverified` is explicitly passed. Archive listings reject path traversal, absolute paths, symlinks, hardlinks, devices, and FIFOs before extraction.
 - **Zero Python Runtime:** Eliminates Python interpreter supply-chain risk, GIL contention, and virtual-environment fragility in production. Only `converter/` scripts run Python, strictly offline.
 - **Loopback, CORS & `Host` Protection:** `ane-sidecar serve` binds to `127.0.0.1:8765` by default and validates localhost `Host` / `Origin` headers to defend against DNS rebinding.
-- **Workspace Sandboxing & Opt-In HTTP MCP:** `--allow-root <dir>` restricts `/v1/search` and MCP file/index access to approved directories. Stdio MCP (`ane-sidecar mcp`) is always enabled; HTTP `POST /mcp` is **disabled by default** and requires `--enable-http-mcp --auth-token <token>` (verified with constant-time comparison).
+- **Workspace Sandboxing, `0o600` UDS & Opt-In HTTP MCP:** The shared MCP daemon socket (`~/.ane-sidecar/daemon.sock`) is restricted to owner-only `0o600` permissions, and `ane/register_workspace` is accepted strictly over UDS (HTTP `POST /mcp` rejects it with `-32601`). `--allow-root <dir>` restricts `/v1/search` and MCP filesystem tools (`ane_search`, `ane_pack_context`, `ane_find_similar`, `ane_search_images`, `ane_index_path`) to approved directories. Stdio MCP (`ane-sidecar mcp`) is always enabled; HTTP `POST /mcp` is **disabled by default** and requires `--enable-http-mcp --auth-token <token>` (verified with constant-time comparison).
 - **MCP Stdio Hygiene:** `init_tracing()` routes all logs strictly to `stderr`; `stdout` emits only single-line JSON-RPC 2.0 responses so protocol framing cannot be corrupted.
 - **Safe Query & File Boundaries:** FTS5 queries pass through `build_fts_queries` escaping; malformed queries gracefully fall back to vector search. Workspace indexing respects `.gitignore`, skips binary payloads and files exceeding `1 MiB`, and never executes indexed content.
 - **API Honesty & Zero `sudo`:** 100% public CoreML APIs (`MLModel`, `MLState`, `MLComputePlan`) for all inference and auditing. Optional zero-sudo `libIOReport.dylib` GPU Watt energy telemetry falls back cleanly when the library, symbols, or Energy Model channels are absent (runtime `dlsym` cannot guard against undocumented future macOS C ABI changes; bypass via `ANE_SIDECAR_DISABLE_IOREPORT=1` or exclude at build time via `--no-default-features`). GPU utilization uses `ioreg -r -c IOAccelerator -d 1`.
