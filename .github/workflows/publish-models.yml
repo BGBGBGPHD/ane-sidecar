@@ -108,4 +108,4 @@ jobs:
           gh release edit "${RELEASE_TAG}" \
             --notes-file dist/models-v1/README.md \
             --latest=false
-          gh release view "${RELEASE_TAG}" --json tagName,isLatest,assets
+          gh release view "${RELEASE_TAG}" --json tagName,assets
