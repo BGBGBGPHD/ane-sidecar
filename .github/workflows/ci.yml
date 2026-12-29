@@ -55,7 +55,7 @@ jobs:
 
   python-and-shell-syntax:
     name: Python and shell syntax check
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Check out repository
