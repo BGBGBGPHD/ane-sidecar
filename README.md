@@ -237,6 +237,31 @@ Homebrew formula: [`packaging/homebrew/ane-sidecar.rb`](packaging/homebrew/ane-s
 
 By default, `ane-sidecar mcp` runs as a thin stdio proxy over an owner-only (`0600`) Unix domain socket at `~/.ane-sidecar/daemon.sock` (override with `--daemon-sock <path>` or `ANE_SIDECAR_DAEMON_SOCK`). When no daemon is listening, the proxy spawns one in the background with automatic port fallback. Multiple IDE windows and agent sessions share a single loaded CoreML model, micro-batcher, and per-workspace file watcher registered via `ane/register_workspace` (exposed on the Unix socket only). Pass `--standalone` (or set `ANE_SIDECAR_MCP_STANDALONE=1`) to run an isolated in-process MCP stdio server instead.
 
+### Using ane-sidecar in an agent harness
+
+Connecting the MCP server gives an agent access to the tools; prompt rules and session hooks determine whether it actually cuts wasted context reads and repeats fewer mistakes.
+
+| Harness phase | Recommended call | Effect |
+| :--- | :--- | :--- |
+| Task kickoff or unfamiliar area | `ane_pack_context(query, max_tokens=4000, include_memories=true)` | Replaces multi-turn `grep` loops and full-file reads with merged, disk-hydrated code spans plus relevant shared memories capped to `max_tokens`. |
+| Scoped search or diff review | `ane_search(query, path_glob=..., lang=..., git_modified_only=true)` | Limits hybrid vector, BM25, and ANE rerank results to matching paths, languages, or uncommitted git files. Keep `rg` for exact symbol names. |
+| Before adding helpers or fixing a bug pattern | `ane_find_similar(file, start_line, end_line, exclude_same_file=true)` | Surfaces existing utilities to reuse and parallel code paths that may need the same change. |
+| Filtering noisy external candidates | `ane_rerank(query, documents, top_n=5)` or `POST /v1/rerank` | Scores web, doc, or issue snippets on the ANE so a custom harness only injects the top passages into the LLM prompt. |
+| Closing a non-trivial task | `ane_remember(content, scope="project", tags=[...], source=...)` | Stores pitfalls, decisions, and repo conventions for future sessions across Antigravity, WorkBuddy, Codex, and VS Code. Prune stale notes with `ane_forget` so `ane_recall` stays accurate. |
+| Visual or UI references | `ane_search_images(query, dir)` | Finds local mockups or screenshots with lazily loaded CLIP instead of sending every image file to a vision model. |
+
+For Claude Code, Codex, Cursor, Windsurf, or custom harnesses, drop a short instruction block like this into `AGENTS.md`, `CLAUDE.md`, or the system prompt (matching [`plugins/ane-sidecar/rules/AGENTS.md`](plugins/ane-sidecar/rules/AGENTS.md)):
+
+```markdown
+When `ane-sidecar` MCP tools are available:
+- For conceptual, architectural, or cross-file questions, call `ane_pack_context` (with a token budget) or `ane_search` (with `path_glob`, `lang`, or `git_modified_only`) before running broad `grep` loops or reading full files.
+- Keep using `rg` when you already know an exact symbol name.
+- Call `ane_recall` before non-trivial tasks to pull shared lessons saved by other agents, and call `ane_remember` to save durable decisions, pitfalls, or conventions worth reusing.
+- Call `ane_find_similar` before adding new helpers to check whether similar logic already exists.
+```
+
+`ane-sidecar install-skill --client all` and `ane-sidecar install-plugin` install equivalent guidance automatically. If you are building a custom agent runtime, you can spawn `ane-sidecar mcp` over stdio to share `~/.ane-sidecar/daemon.sock` with other agents, speak newline-delimited JSON-RPC directly to `~/.ane-sidecar/daemon.sock` (sending `ane/register_workspace` on session start, as in `plugins/ane-sidecar/scripts/session_register.sh` and `editors/vscode/src/udsClient.js`), or call `POST /v1/search`, `POST /v1/rerank`, and `POST /v1/embeddings` over localhost HTTP.
+
 ### MCP tools (11 tools)
 
 | Tool | Purpose and main parameters |

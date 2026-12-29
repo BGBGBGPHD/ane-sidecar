@@ -236,6 +236,31 @@ Homebrew Formula 在 [`packaging/homebrew/ane-sidecar.rb`](packaging/homebrew/an
 
 `ane-sidecar mcp` 默认以轻量 stdio 代理模式运行，通过仅限当前用户的 `0600` Unix Domain Socket `~/.ane-sidecar/daemon.sock` 连接本地共享守护进程（可用 `--daemon-sock <path>` 或 `ANE_SIDECAR_DAEMON_SOCK` 修改路径）。后台还没有守护进程时，代理会自动拉起一个并自动回退可用端口。多个 IDE 窗口和 Agent 会话共用同一份模型内存、微批调度队列，以及通过 `ane/register_workspace`（仅限 UDS）注册的多工作区文件监听。需要单进程隔离运行时，传 `--standalone` 或设置 `ANE_SIDECAR_MCP_STANDALONE=1`。
 
+### 在 Agent Harness 中高效调用
+
+只把 MCP 接上去还不够。在系统提示词、`AGENTS.md` / `CLAUDE.md` 或会话 hook 里约定调用时机，才能减少无效读文件，并把经验跨会话留下来。
+
+| 任务阶段 | 建议调用 | 作用 |
+| :--- | :--- | :--- |
+| 任务起手或陌生模块 | `ane_pack_context(query, max_tokens=4000, include_memories=true)` | 用一次调用替代多轮 `grep` 和整文件读取，返回合并去重、从磁盘回读原文的代码片段和相关项目记忆，并严格限制在 `max_tokens` 内。 |
+| 范围检索或变更审查 | `ane_search(query, path_glob=..., lang=..., git_modified_only=true)` | 把混合向量、BM25 和 ANE 精排结果限定在指定目录、语言或未提交的 git 改动文件里。已知精确符号名时继续用 `rg`。 |
+| 写新函数前或排查同类 Bug | `ane_find_similar(file, start_line, end_line, exclude_same_file=true)` | 找出仓库里可复用的已有工具函数，以及可能需要同步修复的相似实现。 |
+| 过滤外部噪声候选 | `ane_rerank(query, documents, top_n=5)` 或 `POST /v1/rerank` | 在自建 Harness 中先用 ANE 给网页、文档或 Issue 候选重排打分，只把高相关片段送进大模型上下文。 |
+| 复杂任务收尾 | `ane_remember(content, scope="project", tags=[...], source=...)` | 沉淀踩坑记录、架构决策和仓库约定，供 Antigravity、WorkBuddy、Codex、VS Code 后续复用；过期条目用 `ane_forget` 清理，保持 `ane_recall` 准确。 |
+| 查找截图或设计稿 | `ane_search_images(query, dir)` | 通过按需懒加载的 CLIP 搜索本地图片，避免把目录里的每张图都送给视觉模型。 |
+
+可以把下面这段规则放到 Claude Code、Codex、Cursor、Windsurf 或自建 Harness 的 `AGENTS.md`、`CLAUDE.md` 或系统提示词中（与 [`plugins/ane-sidecar/rules/AGENTS.md`](plugins/ane-sidecar/rules/AGENTS.md) 保持一致）：
+
+```markdown
+当 `ane-sidecar` MCP 工具可用时：
+- 面对概念性、架构性或跨文件问题，优先调用 `ane_pack_context`（带 token 预算）或 `ane_search`（带 `path_glob`、`lang`、`git_modified_only` 过滤），再决定是否精读具体文件，避免大范围 `grep` 循环和整文件盲读。
+- 已经知道精确符号名时，继续直接用 `rg`。
+- 开始复杂任务前调用 `ane_recall` 读取其他 Agent 保存的经验；完成后调用 `ane_remember` 记录值得跨会话复用的决策、坑点和约定。
+- 新增辅助函数前先用 `ane_find_similar` 检查仓库里是否已有相似实现。
+```
+
+执行 `ane-sidecar install-skill --client all` 或 `ane-sidecar install-plugin` 会自动安装同类规则。如果是自研 Agent Harness，可以直接拉起 `ane-sidecar mcp`（走 stdio 共享 `~/.ane-sidecar/daemon.sock`），也可以直连 `~/.ane-sidecar/daemon.sock` 发换行分隔 JSON-RPC（在会话启动时先发 `ane/register_workspace` 预热索引，参考 `plugins/ane-sidecar/scripts/session_register.sh` 和 `editors/vscode/src/udsClient.js`），或者直接请求本地 HTTP 接口 `POST /v1/search`、`POST /v1/rerank`、`POST /v1/embeddings`。
+
 ### MCP 工具列表（11 个）
 
 | 工具 | 用途与主要参数 |
