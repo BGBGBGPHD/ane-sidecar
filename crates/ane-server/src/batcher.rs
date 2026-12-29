@@ -13,7 +13,7 @@ use anyhow::{anyhow, Result};
 use serde::Serialize;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::error::TryRecvError;
-use tokio::sync::{mpsc, oneshot, Semaphore};
+use tokio::sync::{mpsc, oneshot, Notify, Semaphore};
 use tokio::time::Instant as TokioInstant;
 
 use ane_coreml::{
@@ -37,6 +37,10 @@ pub const QOS_ENV: &str = "ANE_SIDECAR_QOS";
 const MAX_WAIT_WINDOW_MS: f64 = 60_000.0;
 /// Quiet duration after a multi-item batch before returning to 0 ms fast-flush mode.
 const BURST_QUIET_RESET: Duration = Duration::from_millis(50);
+/// Maximum recursive bisection depth when isolating a poisoned item inside a failing batch.
+const MAX_BISECT_DEPTH: usize = 4;
+/// Hard upper bound on executor calls spent on a single batch (prevents `2N - 1` retry storms).
+const MAX_TOTAL_EXEC_CALLS_PER_BATCH: usize = 9;
 
 /// Configuration for [`EmbedBatcher`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -427,11 +431,29 @@ impl EmbedBatcher {
     }
 }
 
-struct InFlightGuard(Arc<AtomicUsize>);
+struct InFlightGuard {
+    count: Arc<AtomicUsize>,
+    idle_notify: Arc<Notify>,
+}
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Release);
+        if self.count.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.idle_notify.notify_waiters();
+        }
+    }
+}
+
+fn retain_live(batch: &mut Vec<BatchItem>) {
+    batch.retain(|item| !item.reply.is_closed());
+}
+
+async fn recv_first_live(rx: &mut mpsc::Receiver<BatchItem>) -> Option<BatchItem> {
+    loop {
+        let item = rx.recv().await?;
+        if !item.reply.is_closed() {
+            return Some(item);
+        }
     }
 }
 
@@ -445,19 +467,35 @@ async fn run_scheduler(
 ) {
     let wait_window = config.wait_window;
     let in_flight = Arc::new(AtomicUsize::new(0));
+    let in_flight_idle = Arc::new(Notify::new());
     let mut last_batch_len: usize = 1;
     let mut last_batch_at: Option<TokioInstant> = None;
 
     loop {
-        let Some(first) = rx.recv().await else {
+        let Some(first) = recv_first_live(&mut rx).await else {
             break;
         };
+
+        // Acquire backpressure permit BEFORE coalescing additional items so pending callers
+        // stay in the bounded `mpsc` queue rather than stranded in a local batch vector.
+        let Ok(permit) = Arc::clone(&semaphore).acquire_owned().await else {
+            let _ = first
+                .reply
+                .send(Err(anyhow!("embedding batcher semaphore closed")));
+            break;
+        };
+
+        // Drop cancelled callers immediately instead of wasting an ANE dispatch.
+        if first.reply.is_closed() {
+            drop(permit);
+            continue;
+        }
 
         let cur_max_batch = throttle.effective_max_batch();
         let mut batch = Vec::with_capacity(cur_max_batch);
         batch.push(first);
 
-        // Opportunistically drain already-queued items without waiting.
+        // Opportunistically drain already-queued live items without waiting.
         drain_ready(&mut rx, &mut batch, cur_max_batch);
 
         // Adaptive fast flush: dispatch a lone queued item immediately (0 ms wait) when
@@ -471,42 +509,50 @@ async fn run_scheduler(
             && in_flight.load(Ordering::Acquire) == 0
             && !burst_active;
 
-        // Coalesce additional arrivals up to `wait_window`, flushing IMMEDIATELY
+        // Coalesce additional live arrivals up to `wait_window`, flushing immediately
         // the instant `batch.len() == cur_max_batch`.
         if batch.len() < cur_max_batch && !wait_window.is_zero() && !idle_single {
             let deadline = TokioInstant::now() + wait_window;
             while batch.len() < cur_max_batch {
                 match tokio::time::timeout_at(deadline, rx.recv()).await {
-                    Ok(Some(item)) => batch.push(item),
+                    Ok(Some(item)) => {
+                        if !item.reply.is_closed() {
+                            batch.push(item);
+                        }
+                    }
                     Ok(None) => break, // Channel closed; flush remaining items cleanly.
                     Err(_) => break,   // Wait window elapsed; flush now.
                 }
             }
         }
 
-        // Apply backpressure aligned with the ANE handle pool (and cap concurrency to 1 when
-        // interactive foreground throttling is active to avoid saturating unified memory).
-        let Ok(permit) = Arc::clone(&semaphore).acquire_owned().await else {
-            fail_batch(batch, "embedding batcher semaphore closed");
-            break;
-        };
-
-        // Re-check effective max batch after waiting for a permit.
-        let cur_max_batch = throttle.effective_max_batch();
-        drain_ready(&mut rx, &mut batch, cur_max_batch);
-
-        // Wait for prior in-flight batch to drain when throttled so only 1 ANE call runs at a time.
+        // Wait via `Notify` (zero polling) for prior in-flight work to drain when throttled
+        // so at most 1 ANE call runs concurrently.
         if throttle.is_throttled() {
             while in_flight.load(Ordering::Acquire) > 0 {
-                tokio::time::sleep(Duration::from_micros(250)).await;
+                let notified = in_flight_idle.notified();
+                if in_flight.load(Ordering::Acquire) == 0 {
+                    break;
+                }
+                notified.await;
             }
+        }
+
+        // Re-prune callers that disconnected during coalescing or throttle drain.
+        retain_live(&mut batch);
+        if batch.is_empty() {
+            drop(permit);
+            continue;
         }
 
         stats.record_batch(batch.len());
         last_batch_len = batch.len();
         last_batch_at = Some(TokioInstant::now());
         in_flight.fetch_add(1, Ordering::AcqRel);
-        let in_flight_guard = InFlightGuard(Arc::clone(&in_flight));
+        let in_flight_guard = InFlightGuard {
+            count: Arc::clone(&in_flight),
+            idle_notify: Arc::clone(&in_flight_idle),
+        };
         let exec = Arc::clone(&executor);
         let delay = throttle.pacing_delay();
         let qos = QosClass::from_u8(throttle.qos_class.load(Ordering::Relaxed));
@@ -526,7 +572,11 @@ async fn run_scheduler(
 fn drain_ready(rx: &mut mpsc::Receiver<BatchItem>, batch: &mut Vec<BatchItem>, max_batch: usize) {
     while batch.len() < max_batch {
         match rx.try_recv() {
-            Ok(item) => batch.push(item),
+            Ok(item) => {
+                if !item.reply.is_closed() {
+                    batch.push(item);
+                }
+            }
             Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
         }
     }
@@ -534,55 +584,119 @@ fn drain_ready(rx: &mut mpsc::Receiver<BatchItem>, batch: &mut Vec<BatchItem>, m
 
 fn dispatch_batch(
     executor: &(dyn Fn(&[String]) -> Result<Vec<EmbeddingOutput>> + Send + Sync),
-    batch: Vec<BatchItem>,
+    mut batch: Vec<BatchItem>,
 ) {
+    retain_live(&mut batch);
     if batch.is_empty() {
         return;
     }
-    let mut texts = Vec::with_capacity(batch.len());
-    let mut replies = Vec::with_capacity(batch.len());
-    for item in batch {
-        texts.push(item.text);
-        replies.push(item.reply);
-    }
-    dispatch_slice(executor, &texts, replies);
+    let mut calls_used = 0usize;
+    let _ = dispatch_items_bounded(executor, batch, 0, &mut calls_used);
 }
 
-fn dispatch_slice(
+fn try_run_items(
     executor: &(dyn Fn(&[String]) -> Result<Vec<EmbeddingOutput>> + Send + Sync),
-    texts: &[String],
-    mut replies: Vec<oneshot::Sender<Result<EmbeddingOutput>>>,
-) {
-    debug_assert_eq!(texts.len(), replies.len());
-    if texts.is_empty() {
-        return;
+    mut items: Vec<BatchItem>,
+    calls_used: &mut usize,
+) -> std::result::Result<(), (Vec<BatchItem>, String)> {
+    retain_live(&mut items);
+    if items.is_empty() {
+        return Ok(());
+    }
+    *calls_used += 1;
+    let texts: Vec<String> = items.iter().map(|i| i.text.clone()).collect();
+    match executor(&texts) {
+        Ok(outputs) if outputs.len() == items.len() => {
+            for (item, output) in items.into_iter().zip(outputs) {
+                let _ = item.reply.send(Ok(output));
+            }
+            Ok(())
+        }
+        Ok(outputs) => {
+            let msg = format!(
+                "embedding batch size mismatch: requested {}, got {}",
+                items.len(),
+                outputs.len()
+            );
+            Err((items, msg))
+        }
+        Err(err) => Err((items, err.to_string())),
+    }
+}
+
+/// Circuit-broken sibling-probe bisection:
+/// - Probes both halves before recursing deeper.
+/// - If BOTH halves fail, treats the error as systemic/persistent and fails remaining items
+///   immediately (at most 3 executor calls total for any batch size `N`).
+/// - If one half succeeds, delivers it and recurses only into the failing half up to
+///   `MAX_BISECT_DEPTH` and `MAX_TOTAL_EXEC_CALLS_PER_BATCH`.
+fn dispatch_items_bounded(
+    executor: &(dyn Fn(&[String]) -> Result<Vec<EmbeddingOutput>> + Send + Sync),
+    items: Vec<BatchItem>,
+    depth: usize,
+    calls_used: &mut usize,
+) -> bool {
+    let mut items = items;
+    retain_live(&mut items);
+    if items.is_empty() {
+        return true;
     }
 
-    match executor(texts) {
-        Ok(outputs) if outputs.len() == replies.len() => {
-            for (reply, output) in replies.into_iter().zip(outputs) {
-                let _ = reply.send(Ok(output));
+    match try_run_items(executor, items, calls_used) {
+        Ok(()) => true,
+        Err((failed, err_msg)) => {
+            if failed.len() == 1
+                || depth >= MAX_BISECT_DEPTH
+                || *calls_used + 2 > MAX_TOTAL_EXEC_CALLS_PER_BATCH
+            {
+                fail_batch(failed, &err_msg);
+                return false;
             }
+            bisect_with_circuit_breaker(executor, failed, depth + 1, calls_used)
         }
-        result => {
-            let err_msg = match result {
-                Ok(outputs) => format!(
-                    "embedding batch size mismatch: requested {}, got {}",
-                    replies.len(),
-                    outputs.len()
-                ),
-                Err(err) => err.to_string(),
-            };
-            if texts.len() == 1 {
-                if let Some(reply) = replies.pop() {
-                    let _ = reply.send(Err(anyhow!("{err_msg}")));
-                }
-                return;
+    }
+}
+
+fn bisect_with_circuit_breaker(
+    executor: &(dyn Fn(&[String]) -> Result<Vec<EmbeddingOutput>> + Send + Sync),
+    mut items: Vec<BatchItem>,
+    depth: usize,
+    calls_used: &mut usize,
+) -> bool {
+    let mid = items.len() / 2;
+    let right = items.split_off(mid);
+    let left = items;
+
+    let left_res = try_run_items(executor, left, calls_used);
+    let right_res = try_run_items(executor, right, calls_used);
+
+    match (left_res, right_res) {
+        (Ok(()), Ok(())) => true,
+        (Err((left_items, left_err)), Err((right_items, right_err))) => {
+            // Both halves failed: systemic/persistent backend failure -> trip circuit immediately.
+            fail_batch(left_items, &left_err);
+            fail_batch(right_items, &right_err);
+            false
+        }
+        (Ok(()), Err((right_items, right_err))) => {
+            if right_items.len() == 1
+                || depth >= MAX_BISECT_DEPTH
+                || *calls_used + 2 > MAX_TOTAL_EXEC_CALLS_PER_BATCH
+            {
+                fail_batch(right_items, &right_err);
+                return false;
             }
-            let mid = texts.len() / 2;
-            let right_replies = replies.split_off(mid);
-            dispatch_slice(executor, &texts[..mid], replies);
-            dispatch_slice(executor, &texts[mid..], right_replies);
+            bisect_with_circuit_breaker(executor, right_items, depth + 1, calls_used)
+        }
+        (Err((left_items, left_err)), Ok(())) => {
+            if left_items.len() == 1
+                || depth >= MAX_BISECT_DEPTH
+                || *calls_used + 2 > MAX_TOTAL_EXEC_CALLS_PER_BATCH
+            {
+                fail_batch(left_items, &left_err);
+                return false;
+            }
+            bisect_with_circuit_breaker(executor, left_items, depth + 1, calls_used)
         }
     }
 }
@@ -984,5 +1098,162 @@ mod tests {
         assert_eq!(throttle.effective_max_batch(), 8);
         assert_eq!(throttle.pacing_delay(), Duration::ZERO);
         assert!(!throttle.is_throttled());
+    }
+
+    #[tokio::test]
+    async fn cancelled_callers_are_pruned_before_executor_runs() {
+        let handle = Handle::current();
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen_texts = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+        let entered_bg = Arc::clone(&entered);
+        let release_bg = Arc::clone(&release);
+        let calls_bg = Arc::clone(&calls);
+        let seen_bg = Arc::clone(&seen_texts);
+        let exec: BatchExecutor = Arc::new(move |texts: &[String]| {
+            let idx = calls_bg.fetch_add(1, Ordering::SeqCst);
+            seen_bg.lock().unwrap().extend(texts.iter().cloned());
+            if idx == 0 {
+                entered_bg.notify_waiters();
+                let rt = tokio::runtime::Handle::try_current();
+                drop(rt);
+                // Block until test releases the first slot.
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_millis(80) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            let _ = &release_bg;
+            Ok(texts
+                .iter()
+                .map(|t| EmbeddingOutput {
+                    embedding: vec![t.len() as f32],
+                    token_count: t.len(),
+                    bucket_len: 64,
+                })
+                .collect())
+        });
+
+        let config = BatcherConfig {
+            max_batch_size: 4,
+            wait_window: Duration::ZERO,
+            explicit_wait_window: true,
+            ..BatcherConfig::default()
+        };
+        let batcher = EmbedBatcher::spawn_with_executor(&handle, exec, config, 1);
+
+        let b1 = batcher.clone();
+        let first_task = tokio::spawn(async move { b1.embed_texts(vec!["first".into()]).await });
+        entered.notified().await;
+
+        let b2 = batcher.clone();
+        let cancelled_task =
+            tokio::spawn(async move { b2.embed_texts(vec!["cancelled".into()]).await });
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        cancelled_task.abort();
+        let _ = cancelled_task.await;
+
+        let first_res = first_task.await.unwrap();
+        assert!(first_res.is_ok());
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "cancelled caller must be pruned before running executor"
+        );
+        assert_eq!(*seen_texts.lock().unwrap(), vec!["first".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn persistent_failure_trips_circuit_breaker_without_2n_amplification() {
+        let handle = Handle::current();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_bg = Arc::clone(&calls);
+        let always_fail: BatchExecutor = Arc::new(move |_texts: &[String]| {
+            calls_bg.fetch_add(1, Ordering::SeqCst);
+            Err(anyhow!("persistent ANE failure"))
+        });
+
+        let config = BatcherConfig {
+            max_batch_size: 8,
+            wait_window: Duration::from_millis(50),
+            explicit_wait_window: true,
+            ..BatcherConfig::default()
+        };
+        let batcher = EmbedBatcher::spawn_with_executor(&handle, always_fail, config, 1);
+
+        let mut tasks = Vec::new();
+        for i in 0..8usize {
+            let b = batcher.clone();
+            tasks.push(tokio::spawn(async move {
+                b.embed_texts(vec![format!("item-{i}")]).await
+            }));
+        }
+        for t in tasks {
+            assert!(t.await.unwrap().is_err());
+        }
+
+        let total_calls = calls.load(Ordering::SeqCst);
+        assert!(
+            total_calls <= 3,
+            "expected circuit breaker to stop at <=3 calls for 8-item persistent failure, got {total_calls}"
+        );
+    }
+
+    #[tokio::test]
+    async fn throttled_mode_drains_via_notify_without_polling() {
+        let handle = Handle::current();
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+        let active_bg = Arc::clone(&active);
+        let max_bg = Arc::clone(&max_active);
+
+        let exec: BatchExecutor = Arc::new(move |texts: &[String]| {
+            let now = active_bg.fetch_add(1, Ordering::SeqCst) + 1;
+            max_bg.fetch_max(now, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(10));
+            active_bg.fetch_sub(1, Ordering::SeqCst);
+            Ok(texts
+                .iter()
+                .map(|t| EmbeddingOutput {
+                    embedding: vec![t.len() as f32],
+                    token_count: t.len(),
+                    bucket_len: 64,
+                })
+                .collect())
+        });
+
+        let config = BatcherConfig {
+            max_batch_size: 4,
+            wait_window: Duration::ZERO,
+            explicit_wait_window: true,
+            interactive: true,
+            ..BatcherConfig::default()
+        };
+        let batcher = EmbedBatcher::spawn_with_executor(&handle, exec, config, 2);
+        // Simulate busy foreground GPU so throttling activates (batch=1, pacing=5ms).
+        batcher.throttle.update_from_telemetry(
+            &GpuSnapshot {
+                device_util_pct: Some(80.0),
+                gpu_power_watts: Some(4.0),
+                ..GpuSnapshot::default()
+            },
+            ThermalState::Nominal,
+        );
+
+        let mut tasks = Vec::new();
+        for i in 0..4usize {
+            let b = batcher.clone();
+            tasks.push(tokio::spawn(async move {
+                b.embed_texts(vec![format!("t-{i}")]).await.unwrap()
+            }));
+        }
+        for t in tasks {
+            assert_eq!(t.await.unwrap().len(), 1);
+        }
+        assert_eq!(max_active.load(Ordering::SeqCst), 1);
     }
 }

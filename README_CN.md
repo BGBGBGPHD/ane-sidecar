@@ -18,7 +18,7 @@
 
 内置的 `MLComputePlan` 审计在已导出模型上报告 0 个 GPU 算子，4D Conv2d 版本的 ANE 算子占比最高到 99.78%。可选的免 sudo `libIOReport.dylib` 采样显示，ANE 推理时 GPU 功耗在 0.12 到 0.41 W 之间，而 Metal GPU 模式在 2.4 到 5.2 W 之间（低约 7 到 13 倍）。服务提供兼容 OpenAI 的 HTTP 接口（`/v1/embeddings` 支持 Matryoshka `dimensions` 和 `base64`，另有 `/v1/rerank`、`/v1/search`），也支持通过 MCP 接入 Claude Code、Cursor、Codex 和 Trae（stdio 默认开启，HTTP `POST /mcp` 需显式加 `--enable-http-mcp --auth-token <token>` 才开启）。另带一个内嵌网页 Dashboard（`http://127.0.0.1:8765/dashboard`）和终端监控命令 `ane-sidecar top`。
 
-> 推理与审计只调用公开的 CoreML API。`libIOReport.dylib` 仅用于可选的免 sudo 功耗采样，编译时加 `--no-default-features` 可以关掉。
+> 推理与审计只调用公开的 CoreML API。`libIOReport.dylib` 仅用于可选的免 sudo 功耗采样，降级逻辑覆盖库、符号或通道缺失（不覆盖未来 macOS 未公开 ABI 变更）；运行期可用 `ANE_SIDECAR_DISABLE_IOREPORT=1` 关闭，编译期可加 `--no-default-features` 彻底剔除。
 >
 > `bge-small-en-v1.5*` 仅支持英文。中文或多语言检索请加 `--zh`（使用 `paraphrase-multilingual-minilm-ane4d`）或选用 `qwen3-embedding-0.6b-int8`。
 

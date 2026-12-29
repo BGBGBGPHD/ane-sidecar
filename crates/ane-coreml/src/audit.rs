@@ -18,7 +18,63 @@ use objc2_core_ml::{
 use objc2_foundation::{NSError, NSObjectProtocol, NSString, NSURL};
 use serde::{Deserialize, Serialize};
 
-use crate::{ensure_compiled_model, ComputeTarget};
+use crate::{default_cache_dir, ensure_compiled_model, ComputeTarget};
+
+/// Environment variable disabling automatic pruning of poisoned E5RT audit bundles.
+pub const DISABLE_AUDIT_CACHE_HEAL_ENV: &str = "ANE_SIDECAR_DISABLE_AUDIT_CACHE_HEAL";
+
+#[cfg(unix)]
+extern "C" {
+    fn flock(fd: i32, operation: i32) -> i32;
+}
+#[cfg(unix)]
+const LOCK_EX: i32 = 2;
+#[cfg(unix)]
+const LOCK_UN: i32 = 8;
+
+struct AuditFileLock(std::fs::File);
+
+impl Drop for AuditFileLock {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        unsafe {
+            use std::os::unix::io::AsRawFd;
+            let _ = flock(self.0.as_raw_fd(), LOCK_UN);
+        }
+    }
+}
+
+fn acquire_audit_file_lock() -> Option<AuditFileLock> {
+    let dir = default_cache_dir();
+    acquire_audit_file_lock_at(&dir.join(".audit.lock"))
+}
+
+fn acquire_audit_file_lock_at(lock_path: &Path) -> Option<AuditFileLock> {
+    if let Some(parent) = lock_path.parent() {
+        fs::create_dir_all(parent).ok()?;
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(lock_path)
+        .ok()?;
+    #[cfg(unix)]
+    unsafe {
+        use std::os::unix::io::AsRawFd;
+        if flock(file.as_raw_fd(), LOCK_EX) != 0 {
+            return None;
+        }
+    }
+    Some(AuditFileLock(file))
+}
+
+fn is_audit_cache_heal_disabled() -> bool {
+    std::env::var(DISABLE_AUDIT_CACHE_HEAL_ENV)
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
 
 /// Summary of `MLComputePlan` device placement and estimated cost across an ML Program.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -82,15 +138,13 @@ pub fn audit_model_function(
 
     let compiled_path = ensure_compiled_model(compiled_or_pkg_path)?;
     let _audit_guard = AUDIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _file_lock = acquire_audit_file_lock();
 
     for attempt in 0..2 {
         match audit_model_function_once(&compiled_path, target, function_name) {
             Ok(report) if report.total_ops == 0 && report.unknown_ops > 0 => {
                 if attempt == 0 {
-                    let pruned = prune_poisoned_e5rt_audit_bundles(false);
-                    if pruned == 0 {
-                        prune_poisoned_e5rt_audit_bundles(true);
-                    }
+                    let _ = prune_poisoned_e5rt_audit_bundles();
                     std::thread::sleep(Duration::from_millis(150));
                     continue;
                 }
@@ -108,7 +162,7 @@ pub fn audit_model_function(
                     .to_ascii_lowercase()
                     .contains("internal failure");
                 if attempt == 0 && is_transient {
-                    prune_poisoned_e5rt_audit_bundles(true);
+                    let _ = prune_poisoned_e5rt_audit_bundles();
                     std::thread::sleep(Duration::from_millis(150));
                     continue;
                 }
@@ -404,16 +458,6 @@ fn current_process_e5rt_cache_dir() -> Option<PathBuf> {
     )
 }
 
-fn dir_has_nonempty_file(dir: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        let path = entry.path();
-        path.is_file() && fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false)
-    })
-}
-
 fn is_bundle_dir(path: &Path) -> bool {
     path.is_dir()
         && path
@@ -422,15 +466,18 @@ fn is_bundle_dir(path: &Path) -> bool {
             .is_some_and(|n| n.ends_with(".bundle"))
 }
 
-fn prune_poisoned_e5rt_audit_bundles(include_empty_weights: bool) -> usize {
+fn prune_poisoned_e5rt_audit_bundles() -> usize {
+    if is_audit_cache_heal_disabled() {
+        tracing::info!("skipping E5RT audit cache healing ({DISABLE_AUDIT_CACHE_HEAL_ENV} is set)");
+        return 0;
+    }
     let Some(e5rt_root) = current_process_e5rt_cache_dir() else {
         return 0;
     };
-    let removed = prune_poisoned_e5rt_audit_bundles_in_dir(&e5rt_root, include_empty_weights);
+    let removed = prune_poisoned_e5rt_audit_bundles_in_dir(&e5rt_root);
     if removed > 0 {
         tracing::warn!(
             removed,
-            include_empty_weights,
             cache_dir = %e5rt_root.display(),
             "pruned poisoned E5RT MLComputePlan audit bundles before retry"
         );
@@ -438,10 +485,7 @@ fn prune_poisoned_e5rt_audit_bundles(include_empty_weights: bool) -> usize {
     removed
 }
 
-fn prune_poisoned_e5rt_audit_bundles_in_dir(
-    e5rt_root: &Path,
-    include_empty_weights: bool,
-) -> usize {
+fn prune_poisoned_e5rt_audit_bundles_in_dir(e5rt_root: &Path) -> usize {
     if !e5rt_root.is_dir() {
         return 0;
     }
@@ -485,8 +529,9 @@ fn prune_poisoned_e5rt_audit_bundles_in_dir(
                     if !is_bundle_dir(&chip_dir) {
                         continue;
                     }
-                    // Safety invariant: only inspect MLComputePlan audit bundles (which contain
-                    // a `weights/` directory); never touch normal MLModel inference bundles.
+                    // Strict safety predicate: only prune inside this executable's E5RT cache
+                    // when `weights/` exists AND `analytics.mil` is missing or 0 bytes. Never
+                    // prune bundles that have a valid non-empty `analytics.mil`.
                     let weights_dir = chip_dir.join("weights");
                     if !weights_dir.is_dir() {
                         continue;
@@ -497,9 +542,8 @@ fn prune_poisoned_e5rt_audit_bundles_in_dir(
                         || fs::metadata(&analytics_path)
                             .map(|m| m.len() == 0)
                             .unwrap_or(true);
-                    let weights_empty = !dir_has_nonempty_file(&weights_dir);
 
-                    if analytics_bad || (include_empty_weights && weights_empty) {
+                    if analytics_bad {
                         poisoned = true;
                         break;
                     }
@@ -564,13 +608,13 @@ mod tests {
         fs::write(empty_mil.join("weights/weights.bin"), b"w").unwrap();
         fs::write(empty_mil.join("analytics.mil"), b"").unwrap();
 
-        // 5. Empty-weights audit bundle (empty weights/ + valid analytics.mil) -> only removed when include_empty_weights=true.
+        // 5. Empty-weights audit bundle with valid non-empty analytics.mil -> MUST be preserved.
         let empty_weights = make_bundle(&root, "h_empty_weights", "b5.bundle", "H13G.bundle");
         fs::create_dir_all(empty_weights.join("weights")).unwrap();
         fs::write(empty_weights.join("analytics.mil"), b"mil").unwrap();
 
-        let removed_first = prune_poisoned_e5rt_audit_bundles_in_dir(&root, false);
-        assert_eq!(removed_first, 2);
+        let removed = prune_poisoned_e5rt_audit_bundles_in_dir(&root);
+        assert_eq!(removed, 2);
         assert!(normal.is_dir());
         assert!(healthy.is_dir());
         assert!(!missing_mil.parent().unwrap().exists());
@@ -578,12 +622,27 @@ mod tests {
         assert!(!empty_mil.parent().unwrap().exists());
         assert!(empty_weights.is_dir());
 
-        let removed_second = prune_poisoned_e5rt_audit_bundles_in_dir(&root, true);
-        assert_eq!(removed_second, 1);
-        assert!(normal.is_dir());
-        assert!(healthy.is_dir());
-        assert!(!empty_weights.parent().unwrap().exists());
+        let _ = fs::remove_dir_all(&root);
+    }
 
+    #[test]
+    fn audit_file_lock_acquires_and_releases_cleanly() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ane-sidecar-audit-lock-{}-{}",
+            std::process::id(),
+            nonce
+        ));
+        let lock_path = root.join(".audit.lock");
+        let guard = acquire_audit_file_lock_at(&lock_path);
+        assert!(guard.is_some());
+        drop(guard);
+        let guard2 = acquire_audit_file_lock_at(&lock_path);
+        assert!(guard2.is_some());
+        drop(guard2);
         let _ = fs::remove_dir_all(&root);
     }
 }

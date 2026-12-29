@@ -171,8 +171,9 @@ Every output vector is mapped back to its original `orig_idx` so caller ordering
 `EmbedBatcher` coalesces concurrent single-string and multi-string `POST /v1/embeddings` requests into static ANE batches:
 - **Queue capacity:** `DEFAULT_QUEUE_CAPACITY = 1024`.
 - **Max coalesced batch:** `DEFAULT_MAX_BATCH_SIZE = 8` (matches compiled `b=8` ANE functions).
-- **Adaptive `burst_active` window:** Dispatches immediately (`0 ms` wait) when idle; keeps `DEFAULT_WAIT_WINDOW = 1.5 ms` (`ANE_SIDECAR_BATCH_WAIT_MS` override) while `in_flight > 0` or a multi-item batch ran within `BURST_QUIET_RESET = 50 ms`. Dispatches immediately when a full batch arrives.
-- **`--interactive` GPU/thermal rate-limiter (`ANE_SIDECAR_INTERACTIVE`, `ANE_SIDECAR_QOS`):** Applies `QOS_CLASS_UTILITY` per batch via RAII `ScopedThreadQos` (restoring the Tokio blocking thread's original QoS on drop) and caps background throughput to `batch=1` with `5 ms` pacing (~`166 emb/s`) when GPU utilization `>= 45%`, GPU power `>= 3.0 W`, or `thermal >= Fair`.
+- **Adaptive `burst_active` window:** Acquires backpressure permits before coalescing, skips disconnected (`oneshot::Sender::is_closed()`) callers at every stage, dispatches immediately (`0 ms` wait) when idle, and keeps `DEFAULT_WAIT_WINDOW = 1.5 ms` (`ANE_SIDECAR_BATCH_WAIT_MS` override) while `in_flight > 0` or a multi-item batch ran within `BURST_QUIET_RESET = 50 ms`. Dispatches immediately when a full batch arrives.
+- **Circuit-broken fault isolation:** Failed batches probe both halves before recursing; if both halves fail, the circuit trips immediately (at most 3 executor calls for any batch size `N`), with `MAX_BISECT_DEPTH = 4` and `MAX_TOTAL_EXEC_CALLS_PER_BATCH = 9` capping worst-case retries.
+- **`--interactive` GPU/thermal rate-limiter (`ANE_SIDECAR_INTERACTIVE`, `ANE_SIDECAR_QOS`):** Applies `QOS_CLASS_UTILITY` per batch via RAII `ScopedThreadQos`, waits for prior in-flight work via `tokio::sync::Notify` (zero polling), and caps background throughput to `batch=1` with `5 ms` pacing (~`166 emb/s`) when GPU utilization `>= 45%`, GPU power `>= 3.0 W`, or `thermal >= Fair`.
 
 ### Stateful Long-Context & Multi-Stage Pipelines (`ane-coreml` / `ane-engine`)
 - **`CoreMLState` (`stateful.rs`), `StatefulAneEmbedder` (`stateful_embedder.rs`), & `converter/convert_qwen3_stateful.py`:** Uses public macOS 15+ `MLState` KV-cache buffers with compact attention masks (`valid_key_mask` + `intra_causal_mask`, cutting mask memory from `64 MiB` → `576 KB`, `113.8×`) to stream causal embeddings in fixed chunks (`DEFAULT_STATEFUL_CHUNK_SIZE = 512`). The 4-stage FP16 `qwen3-embedding-0.6b-8k-fp16` build is verified on M4 (`2048 tok` `cos=0.999723`, `4096 tok` `cos=0.999402`, `0` GPU ops, `79.94%` ops / `86.91%` cost) and served on `POST /v1/embeddings` (`Mutex`, `max_batch=8`, `256 KB`/input cap, `MAX_STATEFUL_HTTP_QUEUED=4` → `HTTP 429`). At 32K (`M/B=8` KV blocks), `stage_0` hits an Apple M4 `CPU_AND_NE` attention-sink collapse in both FP16 and INT8, so no 32K artifact is shipped.
@@ -196,7 +197,7 @@ Apple's `MLModel` instances are not safe for concurrent `predictionFromFeatures:
 - `CoreMLModel::predict_with_state` enforces exclusive access to `MLState` at compile time via `&mut CoreMLState`.
 - When `plans.len() > 1 && pool_size > 1`, `AneEmbedder::embed_batch` spawns `pool_size.min(plans.len())` scoped worker threads (`std::thread::scope`) pulling chunk indices via an `AtomicUsize`, driving multiple ANE handles concurrently without heap-allocating tasks.
 - Every prediction runs inside an Objective-C `autoreleasepool` so temporary allocations are reclaimed immediately.
-- `audit.rs` serializes `MLComputePlan` audits behind `AUDIT_LOCK` and surgically prunes only poisoned `H16G.bundle/` audit bundles (missing or 0-byte `analytics.mil`) on retry, never touching healthy inference caches.
+- `audit.rs` serializes `MLComputePlan` audits behind in-process `AUDIT_LOCK` plus a cross-process `flock(LOCK_EX)` on `<cache_dir>/.audit.lock`, and only prunes bundles inside the current executable's `com.apple.e5rt.e5bundlecache` directory when `weights/` exists AND `analytics.mil` is missing or 0 bytes (never pruning bundles with valid `analytics.mil`; disable via `ANE_SIDECAR_DISABLE_AUDIT_CACHE_HEAL=1`).
 - `ScopedThreadQos` (`qos.rs`) saves the thread's original `(qos_class, relative_priority)` via `pthread_get_qos_class_np` and restores it on `Drop` so Tokio blocking-pool threads are never permanently downgraded.
 
 ### IndexStore Lock Ordering & Non-Blocking Updates (`crates/ane-index/src/store.rs`, `ivf.rs`)
@@ -232,9 +233,9 @@ Embeddings stored in `chunks.embedding` are encoded as little-endian IEEE 754 `f
 
 ### `IVF-Flat + mmap` v2 Sidecar (`crates/ane-index/src/ivf.rs`)
 For corpora exceeding `DEFAULT_IVF_THRESHOLD = 100_000` chunks, `MmapIvfIndex` stores a pure-Rust zero-dependency on-disk index alongside the SQLite DB:
-- **Header (`ANEIVF01`, `FORMAT_VERSION = 2`, `HEADER_SIZE = 128` bytes):** Stores dimensions, vector count, list count, section offsets, and `db_generation: u64` (bytes `[64..72]`).
-- **64-byte Aligned Sections:** `f32` centroids, `u64` list offsets, `i64` chunk IDs, and IEEE 754 `f16` vectors mapped directly via `mmap`.
-- **Crash-Safe Atomic Replacement:** Background rebuilds write to a unique sibling temp file (`*.ivf.tmp.*`), call `sync_all()`, and swap into place with `fs::rename()`.
+- **Header (`ANEIVF01`, `FORMAT_VERSION = 2`, `HEADER_SIZE = 128` bytes):** Stores dimensions, vector count, list count, section offsets, and `db_generation: u64` (bytes `[64..72]`). `open()` enforces `offset >= HEADER_SIZE`, alignment, bounds, and strict non-overlap across all 4 sections.
+- **Backing & `SIGBUS` hardening:** Indexes `<= 128 MiB` load into an 8-byte-aligned owned `Vec<u64>` buffer (zero `SIGBUS` risk from external truncation); larger files fall back to read-only `mmap` guarded by advisory `flock(LOCK_SH)` (override via `ANE_SIDECAR_IVF_STORAGE=owned|mmap`).
+- **Crash-Safe Atomic Replacement:** Background rebuilds write to a unique sibling temp file (`*.ivf.tmp.*`), call `sync_all()`, set mode `0o444`, and swap into place with `fs::rename()`.
 
 ---
 
@@ -247,4 +248,4 @@ For corpora exceeding `DEFAULT_IVF_THRESHOLD = 100_000` chunks, `MmapIvfIndex` s
 - **Workspace Sandboxing & Opt-In HTTP MCP:** `--allow-root <dir>` restricts `/v1/search` and MCP file/index access to approved directories. Stdio MCP (`ane-sidecar mcp`) is always enabled; HTTP `POST /mcp` is **disabled by default** and requires `--enable-http-mcp --auth-token <token>` (verified with constant-time comparison).
 - **MCP Stdio Hygiene:** `init_tracing()` routes all logs strictly to `stderr`; `stdout` emits only single-line JSON-RPC 2.0 responses so protocol framing cannot be corrupted.
 - **Safe Query & File Boundaries:** FTS5 queries pass through `build_fts_queries` escaping; malformed queries gracefully fall back to vector search. Workspace indexing respects `.gitignore`, skips binary payloads and files exceeding `1 MiB`, and never executes indexed content.
-- **API Honesty & Zero `sudo`:** 100% public CoreML APIs (`MLModel`, `MLState`, `MLComputePlan`) for all inference and auditing; optional zero-sudo `libIOReport.dylib` for GPU Watt energy telemetry (graceful fallback if unavailable; disable via `--no-default-features`). GPU utilization uses `ioreg -r -c IOAccelerator -d 1`.
+- **API Honesty & Zero `sudo`:** 100% public CoreML APIs (`MLModel`, `MLState`, `MLComputePlan`) for all inference and auditing. Optional zero-sudo `libIOReport.dylib` GPU Watt energy telemetry falls back cleanly when the library, symbols, or Energy Model channels are absent (runtime `dlsym` cannot guard against undocumented future macOS C ABI changes; bypass via `ANE_SIDECAR_DISABLE_IOREPORT=1` or exclude at build time via `--no-default-features`). GPU utilization uses `ioreg -r -c IOAccelerator -d 1`.

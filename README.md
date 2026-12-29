@@ -18,7 +18,7 @@
 
 Apple's `MLComputePlan` audit reports 0 GPU ops on the shipped models, with up to 99.78% of ops placed on the ANE for 4D Conv2d builds. An optional, sudo-free `libIOReport.dylib` sampler reports 0.12 to 0.41 W of GPU power during ANE inference, compared with 2.4 to 5.2 W on Metal GPU (roughly 7x to 13x lower). The server exposes OpenAI-compatible HTTP endpoints (`/v1/embeddings` with Matryoshka `dimensions` and `base64`, `/v1/rerank`, `/v1/search`), an MCP server for Claude Code, Cursor, Codex, and Trae (stdio enabled by default; HTTP `POST /mcp` off unless started with `--enable-http-mcp --auth-token <token>`), a built-in web dashboard at `http://127.0.0.1:8765/dashboard`, and a terminal monitor (`ane-sidecar top`).
 
-> Inference and auditing use only public CoreML APIs. The `libIOReport.dylib` GPU power sampler is optional and can be disabled with `--no-default-features`.
+> Inference and auditing use only public CoreML APIs. The `libIOReport.dylib` GPU power sampler is optional; its fallback handles missing libraries, symbols, or channels (not undocumented future macOS ABI changes), and you can disable it at runtime with `ANE_SIDECAR_DISABLE_IOREPORT=1` or at build time with `--no-default-features`.
 >
 > `bge-small-en-v1.5*` supports English only. For Chinese or multilingual queries, pass `--zh` (`paraphrase-multilingual-minilm-ane4d`) or use `qwen3-embedding-0.6b-int8`.
 

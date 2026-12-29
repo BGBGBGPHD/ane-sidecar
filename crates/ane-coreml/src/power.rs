@@ -1,13 +1,26 @@
 //! Zero-sudo Apple Silicon GPU power monitoring via `libIOReport.dylib`.
 //!
 //! Dynamically loads `/usr/lib/libIOReport.dylib` at runtime with no extra crate
-//! dependencies and no root privileges required. If `libIOReport.dylib` or the
-//! `"Energy Model"` channel group is unavailable, [`PowerSampler::new`] returns
-//! `None` gracefully and never panics.
+//! dependencies and no root privileges required. If `libIOReport.dylib`, expected symbols,
+//! or the `"Energy Model"` channel group are unavailable, [`PowerSampler::new`] returns
+//! `None`. Note: `dlsym` verifies symbol presence only, not undocumented C ABI signature
+//! compatibility across future macOS versions; set `ANE_SIDECAR_DISABLE_IOREPORT=1` to
+//! bypass at runtime, or compile with `--no-default-features` to exclude this code path.
 
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+/// Environment variable disabling runtime `libIOReport.dylib` loading (`1`/`true`/`yes`).
+pub const DISABLE_IOREPORT_ENV: &str = "ANE_SIDECAR_DISABLE_IOREPORT";
+
+#[cfg(any(feature = "ioreport", test))]
+fn is_ioreport_disabled_value(val: &str) -> bool {
+    matches!(
+        val.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes"
+    )
+}
 
 /// Delta power measurement captured by [`PowerSampler`].
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -119,25 +132,45 @@ mod imp {
         simple_get_integer_value: SimpleGetIntegerValueFn,
     }
 
-    unsafe fn load_sym<T: Copy>(lib: *mut c_void, name: &[u8]) -> Option<T> {
-        let c_name = CStr::from_bytes_with_nul(name).ok()?;
-        let ptr = dlsym(lib, c_name.as_ptr());
+    unsafe fn lookup_symbol(lib: *mut c_void, name: &CStr) -> Option<*mut c_void> {
+        let ptr = dlsym(lib, name.as_ptr());
         if ptr.is_null() {
-            return None;
+            None
+        } else {
+            Some(ptr)
         }
-        Some(std::mem::transmute_copy(&ptr))
     }
 
     impl IOReportFns {
+        /// Resolve all required `libIOReport.dylib` entry points.
+        ///
+        /// # Safety
+        /// `dlsym` validates symbol names only — not C ABI signatures. Calling these pointers
+        /// relies on Apple preserving the existing `IOReport` C ABI on macOS.
         unsafe fn load(lib: *mut c_void) -> Option<Self> {
             Some(Self {
-                copy_channels_in_group: load_sym(lib, b"IOReportCopyChannelsInGroup\0")?,
-                create_subscription: load_sym(lib, b"IOReportCreateSubscription\0")?,
-                create_samples: load_sym(lib, b"IOReportCreateSamples\0")?,
-                create_samples_delta: load_sym(lib, b"IOReportCreateSamplesDelta\0")?,
-                channel_get_channel_name: load_sym(lib, b"IOReportChannelGetChannelName\0")?,
-                channel_get_unit_label: load_sym(lib, b"IOReportChannelGetUnitLabel\0")?,
-                simple_get_integer_value: load_sym(lib, b"IOReportSimpleGetIntegerValue\0")?,
+                copy_channels_in_group: std::mem::transmute::<*mut c_void, CopyChannelsInGroupFn>(
+                    lookup_symbol(lib, c"IOReportCopyChannelsInGroup")?,
+                ),
+                create_subscription: std::mem::transmute::<*mut c_void, CreateSubscriptionFn>(
+                    lookup_symbol(lib, c"IOReportCreateSubscription")?,
+                ),
+                create_samples: std::mem::transmute::<*mut c_void, CreateSamplesFn>(lookup_symbol(
+                    lib,
+                    c"IOReportCreateSamples",
+                )?),
+                create_samples_delta: std::mem::transmute::<*mut c_void, CreateSamplesDeltaFn>(
+                    lookup_symbol(lib, c"IOReportCreateSamplesDelta")?,
+                ),
+                channel_get_channel_name: std::mem::transmute::<*mut c_void, ChannelGetStringFn>(
+                    lookup_symbol(lib, c"IOReportChannelGetChannelName")?,
+                ),
+                channel_get_unit_label: std::mem::transmute::<*mut c_void, ChannelGetStringFn>(
+                    lookup_symbol(lib, c"IOReportChannelGetUnitLabel")?,
+                ),
+                simple_get_integer_value: std::mem::transmute::<*mut c_void, SimpleGetIntegerValueFn>(
+                    lookup_symbol(lib, c"IOReportSimpleGetIntegerValue")?,
+                ),
             })
         }
     }
@@ -252,9 +285,15 @@ mod imp {
     impl PowerSampler {
         /// Open `libIOReport.dylib` and subscribe to the `"Energy Model"` channel group.
         ///
-        /// Returns `None` if `libIOReport.dylib`, required symbols, or energy channels are
-        /// unavailable on the current host. Never panics.
+        /// Returns `None` if `ANE_SIDECAR_DISABLE_IOREPORT` is enabled, or if
+        /// `libIOReport.dylib`, required symbols, or energy channels are unavailable.
         pub fn new() -> Option<Self> {
+            if std::env::var(DISABLE_IOREPORT_ENV)
+                .ok()
+                .is_some_and(|v| is_ioreport_disabled_value(&v))
+            {
+                return None;
+            }
             let lib_path = c"/usr/lib/libIOReport.dylib";
             let lib_handle = unsafe { dlopen(lib_path.as_ptr(), RTLD_LAZY) };
             if lib_handle.is_null() {
@@ -480,3 +519,19 @@ mod imp {
 
 #[cfg(feature = "ioreport")]
 pub use imp::PowerSampler;
+
+#[cfg(test)]
+mod env_tests {
+    use super::*;
+
+    #[test]
+    fn ioreport_disable_env_parsing() {
+        assert!(is_ioreport_disabled_value("1"));
+        assert!(is_ioreport_disabled_value("true"));
+        assert!(is_ioreport_disabled_value("TRUE"));
+        assert!(is_ioreport_disabled_value(" yes "));
+        assert!(!is_ioreport_disabled_value("0"));
+        assert!(!is_ioreport_disabled_value("false"));
+        assert!(!is_ioreport_disabled_value(""));
+    }
+}

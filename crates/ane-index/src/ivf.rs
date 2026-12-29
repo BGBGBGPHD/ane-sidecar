@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::ffi::c_void;
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -34,6 +34,12 @@ const SECTION_ALIGN: usize = 64;
 const DEFAULT_KMEANS_ITERS: usize = 8;
 const DEFAULT_ASSIGN_BLOCK: usize = 4096;
 const SEARCH_BLOCK_ROWS: usize = 2048;
+/// Indexes up to 128 MiB (~180K 384-d FP16 vectors) load into 8-byte-aligned owned memory
+/// to eliminate `SIGBUS` crashes from external truncation/replacement. Larger files fall back
+/// to read-only `mmap` guarded by an advisory `LOCK_SH` `flock`.
+const DEFAULT_IVF_MMAP_MIN_BYTES: usize = 128 * 1024 * 1024;
+/// Environment variable forcing IVF storage mode: `"owned"` or `"mmap"`.
+const IVF_STORAGE_ENV: &str = "ANE_SIDECAR_IVF_STORAGE";
 static TMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Configuration for building an [`MmapIvfIndex`].
@@ -81,6 +87,7 @@ extern "C" {
         offset: i64,
     ) -> *mut c_void;
     fn munmap(addr: *mut c_void, len: usize) -> i32;
+    fn flock(fd: i32, operation: i32) -> i32;
 }
 
 #[cfg(unix)]
@@ -89,20 +96,30 @@ const PROT_READ: i32 = 0x01;
 const MAP_PRIVATE: i32 = 0x02;
 #[cfg(unix)]
 const MAP_FAILED: *mut c_void = (!0usize) as *mut c_void;
+#[cfg(unix)]
+const LOCK_SH: i32 = 1;
+#[cfg(unix)]
+const LOCK_UN: i32 = 8;
 
 struct MmapRegion {
     ptr: *mut c_void,
     len: usize,
+    file: File,
 }
 
 // SAFETY: `MmapRegion` is an immutable read-only `MAP_PRIVATE` mapping; concurrent reads
-// from multiple threads are completely safe until `Drop` runs exclusively.
+// from multiple threads are safe until `Drop` runs exclusively and releases `LOCK_SH`.
 unsafe impl Send for MmapRegion {}
 unsafe impl Sync for MmapRegion {}
 
 impl MmapRegion {
-    fn open_readonly(file: &File, len: usize) -> Result<Self> {
+    fn open_readonly(file: File, len: usize) -> Result<Self> {
         ensure!(len > 0, "cannot mmap empty IVF index file");
+        // Advisory shared lock signals cooperating processes not to truncate while mapped.
+        #[cfg(unix)]
+        unsafe {
+            let _ = flock(file.as_raw_fd(), LOCK_SH);
+        }
         let ptr = unsafe {
             mmap(
                 std::ptr::null_mut(),
@@ -114,13 +131,22 @@ impl MmapRegion {
             )
         };
         if ptr == MAP_FAILED || ptr.is_null() {
-            return Err(std::io::Error::last_os_error()).context("mmap failed for IVF index");
+            let err = std::io::Error::last_os_error();
+            #[cfg(unix)]
+            unsafe {
+                let _ = flock(file.as_raw_fd(), LOCK_UN);
+            }
+            return Err(err).context("mmap failed for IVF index");
         }
-        Ok(Self { ptr, len })
+        Ok(Self { ptr, len, file })
     }
 
     #[inline]
     fn as_bytes(&self) -> &[u8] {
+        // SAFETY: `ptr` is valid for `len` bytes for the lifetime of `self`.
+        // Note: on POSIX, an uncooperative external process calling `ftruncate` on the
+        // backing file can still raise SIGBUS; files <= 128 MiB use `IvfBacking::Owned`
+        // to avoid this entirely.
         unsafe { std::slice::from_raw_parts(self.ptr.cast::<u8>(), self.len) }
     }
 }
@@ -132,7 +158,62 @@ impl Drop for MmapRegion {
                 let _ = munmap(self.ptr, self.len);
             }
         }
+        #[cfg(unix)]
+        unsafe {
+            let _ = flock(self.file.as_raw_fd(), LOCK_UN);
+        }
     }
+}
+
+enum IvfBacking {
+    Owned { buf: Vec<u64>, len: usize },
+    Mmap(MmapRegion),
+}
+
+impl IvfBacking {
+    fn open(mut file: File, len: usize) -> Result<Self> {
+        ensure!(len > 0, "cannot load empty IVF index file");
+        if select_ivf_use_mmap(len) {
+            return Ok(Self::Mmap(MmapRegion::open_readonly(file, len)?));
+        }
+        // `Vec<u64>` guarantees 8-byte alignment for all typed section slices (`f32`/`u64`/`i64`/`u16`).
+        let words = len.div_ceil(std::mem::size_of::<u64>());
+        let mut buf = vec![0u64; words];
+        let byte_slice =
+            unsafe { std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), len) };
+        file.read_exact(byte_slice)
+            .context("failed to read IVF index into owned buffer")?;
+        Ok(Self::Owned { buf, len })
+    }
+
+    #[inline]
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Owned { buf, len } => unsafe {
+                std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), *len)
+            },
+            Self::Mmap(region) => region.as_bytes(),
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Owned { len, .. } => *len,
+            Self::Mmap(region) => region.len,
+        }
+    }
+}
+
+fn select_ivf_use_mmap(file_len: usize) -> bool {
+    if let Ok(raw) = std::env::var(IVF_STORAGE_ENV) {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "owned" => return false,
+            "mmap" => return true,
+            _ => {}
+        }
+    }
+    file_len > DEFAULT_IVF_MMAP_MIN_BYTES
 }
 
 #[cfg(target_os = "macos")]
@@ -416,7 +497,7 @@ impl Rng64 {
 
 /// Immutable memory-mapped `IVF-Flat` index storing unit-normalized `f16` vectors.
 pub struct MmapIvfIndex {
-    mmap: MmapRegion,
+    backing: IvfBacking,
     dim: usize,
     num_lists: usize,
     num_vectors: usize,
@@ -428,7 +509,11 @@ pub struct MmapIvfIndex {
 }
 
 impl MmapIvfIndex {
-    /// Open and strictly validate an existing `ANEIVF01` (v2) index file via `mmap`.
+    /// Open and strictly validate an existing `ANEIVF01` (v2) index file.
+    ///
+    /// Files up to 128 MiB load into an 8-byte-aligned owned buffer to avoid `SIGBUS`
+    /// if the file is later truncated externally; larger files use read-only `mmap`
+    /// with an advisory `LOCK_SH` `flock` (override via `ANE_SIDECAR_IVF_STORAGE`).
     pub fn open(path: &Path) -> Result<Self> {
         let file = File::open(path)
             .with_context(|| format!("failed to open IVF index '{}'", path.display()))?;
@@ -440,8 +525,8 @@ impl MmapIvfIndex {
             path.display()
         );
 
-        let mmap = MmapRegion::open_readonly(&file, file_len)?;
-        let bytes = mmap.as_bytes();
+        let backing = IvfBacking::open(file, file_len)?;
+        let bytes = backing.as_bytes();
         ensure!(&bytes[0..8] == MAGIC, "invalid IVF index magic header");
 
         let version = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
@@ -476,12 +561,22 @@ impl MmapIvfIndex {
             .and_then(|n| n.checked_mul(std::mem::size_of::<u16>()))
             .context("IVF vectors size overflow")?;
 
-        for (name, off, sz, align) in [
-            ("centroids", centroids_offset, centroids_bytes, 4usize),
-            ("offsets", offsets_offset, offsets_bytes, 8usize),
-            ("ids", ids_offset, ids_bytes, 8usize),
-            ("vectors", vectors_offset, vectors_bytes, 2usize),
-        ] {
+        let mut ranges: [(&str, usize, usize); 4] = [
+            ("centroids", centroids_offset, 0),
+            ("offsets", offsets_offset, 0),
+            ("ids", ids_offset, 0),
+            ("vectors", vectors_offset, 0),
+        ];
+        let sizes = [centroids_bytes, offsets_bytes, ids_bytes, vectors_bytes];
+        let aligns = [4usize, 8usize, 8usize, 2usize];
+        for i in 0..4 {
+            let (name, off, _) = ranges[i];
+            let sz = sizes[i];
+            let align = aligns[i];
+            ensure!(
+                off >= HEADER_SIZE,
+                "IVF {name} offset {off} overlaps header (< {HEADER_SIZE})"
+            );
             ensure!(
                 off % align == 0,
                 "IVF {name} offset {off} is not {align}-byte aligned"
@@ -490,6 +585,17 @@ impl MmapIvfIndex {
             ensure!(
                 end <= file_len,
                 "IVF {name} section exceeds file size ({end} > {file_len})"
+            );
+            ranges[i].2 = end;
+        }
+        // Reject overlapping or aliased sections.
+        ranges.sort_by_key(|&(_, start, _)| start);
+        for pair in ranges.windows(2) {
+            let (prev_name, _, prev_end) = pair[0];
+            let (next_name, next_start, _) = pair[1];
+            ensure!(
+                prev_end <= next_start,
+                "IVF section '{prev_name}' (end {prev_end}) overlaps '{next_name}' (start {next_start})"
             );
         }
 
@@ -511,7 +617,7 @@ impl MmapIvfIndex {
         );
 
         Ok(Self {
-            mmap,
+            backing,
             dim,
             num_lists,
             num_vectors,
@@ -540,14 +646,14 @@ impl MmapIvfIndex {
     }
 
     pub fn file_bytes(&self) -> usize {
-        self.mmap.len
+        self.backing.len()
     }
 
     #[inline]
     fn centroids(&self) -> &[f32] {
         unsafe {
             std::slice::from_raw_parts(
-                self.mmap
+                self.backing
                     .as_bytes()
                     .as_ptr()
                     .add(self.centroids_offset)
@@ -561,7 +667,7 @@ impl MmapIvfIndex {
     fn list_offsets(&self) -> &[u64] {
         unsafe {
             std::slice::from_raw_parts(
-                self.mmap
+                self.backing
                     .as_bytes()
                     .as_ptr()
                     .add(self.offsets_offset)
@@ -575,7 +681,7 @@ impl MmapIvfIndex {
     fn ids(&self) -> &[i64] {
         unsafe {
             std::slice::from_raw_parts(
-                self.mmap
+                self.backing
                     .as_bytes()
                     .as_ptr()
                     .add(self.ids_offset)
@@ -589,7 +695,7 @@ impl MmapIvfIndex {
     fn vectors_f16(&self) -> &[u16] {
         unsafe {
             std::slice::from_raw_parts(
-                self.mmap
+                self.backing
                     .as_bytes()
                     .as_ptr()
                     .add(self.vectors_offset)
@@ -874,6 +980,11 @@ impl MmapIvfIndex {
             w.flush()?;
             let file = w.into_inner().map_err(|e| e.into_error())?;
             file.sync_all()?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = file.set_permissions(fs::Permissions::from_mode(0o444));
+            }
             Ok(())
         })();
 
@@ -1142,6 +1253,118 @@ mod tests {
 
         fs::write(&path, vec![0u8; 128]).unwrap();
         assert!(MmapIvfIndex::open(&path).is_err());
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn open_rejects_overlapping_and_header_aliasing_sections() {
+        let path = temp_ivf_path("overlap");
+        let make_header = |centroids_off: u64, offsets_off: u64, ids_off: u64, vecs_off: u64| {
+            let mut buf = vec![0u8; 512];
+            buf[0..8].copy_from_slice(MAGIC);
+            buf[8..12].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
+            buf[12..16].copy_from_slice(&4u32.to_le_bytes()); // dim=4
+            buf[16..20].copy_from_slice(&2u32.to_le_bytes()); // num_lists=2
+            buf[24..32].copy_from_slice(&2u64.to_le_bytes()); // num_vectors=2
+            buf[32..40].copy_from_slice(&centroids_off.to_le_bytes());
+            buf[40..48].copy_from_slice(&offsets_off.to_le_bytes());
+            buf[48..56].copy_from_slice(&ids_off.to_le_bytes());
+            buf[56..64].copy_from_slice(&vecs_off.to_le_bytes());
+            buf
+        };
+
+        // Case 1: centroids starts inside the 128-byte header (offset 64).
+        let buf = make_header(64, 192, 256, 320);
+        fs::write(&path, &buf).unwrap();
+        let err = MmapIvfIndex::open(&path)
+            .err()
+            .expect("expected header overlap error")
+            .to_string();
+        assert!(err.contains("overlaps header"), "unexpected err: {err}");
+
+        // Case 2: offsets overlaps centroids (centroids is [128..160], offsets starts at 144).
+        let buf = make_header(128, 144, 256, 320);
+        fs::write(&path, &buf).unwrap();
+        let err = MmapIvfIndex::open(&path)
+            .err()
+            .expect("expected section overlap error")
+            .to_string();
+        assert!(err.contains("overlaps"), "unexpected err: {err}");
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn owned_backing_survives_external_file_truncation_without_sigbus() {
+        let path = temp_ivf_path("owned-truncate");
+        let dim = 8usize;
+        let ids = vec![101i64, 202, 303];
+        let mut f16_vecs = vec![0u16; ids.len() * dim];
+        let mut v0 = vec![0.0f32; dim];
+        v0[0] = 1.0;
+        let mut v1 = vec![0.0f32; dim];
+        v1[1] = 1.0;
+        let mut v2 = vec![0.0f32; dim];
+        v2[2] = 1.0;
+        convert_f32_to_f16(&v0, &mut f16_vecs[0..dim]);
+        convert_f32_to_f16(&v1, &mut f16_vecs[dim..2 * dim]);
+        convert_f32_to_f16(&v2, &mut f16_vecs[2 * dim..3 * dim]);
+
+        let cfg = IvfBuildConfig {
+            num_lists: 2,
+            kmeans_iters: 4,
+            seed: 42,
+            db_generation: 7,
+        };
+        MmapIvfIndex::build_from_f16(&path, dim, &ids, &f16_vecs, cfg).unwrap();
+
+        let idx = MmapIvfIndex::open(&path).unwrap();
+        // Simulate an external process making the file writable and truncating it to 0 bytes.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        File::create(&path).unwrap().set_len(0).unwrap();
+
+        let hits = idx.search(&v1, 1, 2);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, 202);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn saved_ivf_file_is_readonly_and_atomic_rebuild_replaces_it() {
+        let path = temp_ivf_path("readonly-rebuild");
+        let dim = 4usize;
+        let ids = vec![1i64, 2];
+        let mut f16_vecs = vec![0u16; ids.len() * dim];
+        convert_f32_to_f16(&[1.0, 0.0, 0.0, 0.0], &mut f16_vecs[0..4]);
+        convert_f32_to_f16(&[0.0, 1.0, 0.0, 0.0], &mut f16_vecs[4..8]);
+
+        let cfg1 = IvfBuildConfig {
+            num_lists: 1,
+            kmeans_iters: 2,
+            seed: 1,
+            db_generation: 1,
+        };
+        MmapIvfIndex::build_from_f16(&path, dim, &ids, &f16_vecs, cfg1).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o444, "expected read-only 0o444 mode, got {mode:o}");
+        }
+
+        // Atomic rename replacement succeeds cleanly even over a 0o444 file.
+        let cfg2 = IvfBuildConfig {
+            db_generation: 2,
+            ..cfg1
+        };
+        MmapIvfIndex::build_from_f16(&path, dim, &ids, &f16_vecs, cfg2).unwrap();
+        let reopened = MmapIvfIndex::open(&path).unwrap();
+        assert_eq!(reopened.db_generation(), 2);
 
         let _ = fs::remove_file(&path);
     }

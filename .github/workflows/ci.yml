@@ -4,6 +4,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      run_live_models:
+        description: "Pull starter 4D model from models-v1 and run live audit/HTTP E2E smoke test"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -14,7 +21,7 @@ concurrency:
 
 jobs:
   rust:
-    name: Rust (format, clippy, test, release build)
+    name: Rust (format, clippy, test, no-default-features, release build)
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -40,18 +47,51 @@ jobs:
       - name: Run tests
         run: cargo test --workspace
 
+      - name: Run pure public-CoreML tests (no libIOReport FFI)
+        run: cargo test --workspace --no-default-features --lib
+
       - name: Build release binary
         run: cargo build --release
 
-  python-syntax:
-    name: Python syntax check
+  python-and-shell-syntax:
+    name: Python and shell syntax check
     runs-on: macos-15
     timeout-minutes: 5
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Check Python syntax (converter & bench)
+      - name: Check Python and shell syntax
         run: |
           python3 --version
-          python3 -m py_compile converter/convert.py bench/*.py
+          python3 -m py_compile converter/*.py bench/*.py
+          sh -n scripts/install.sh
+          bash -n scripts/install.sh
+
+  live-model-smoke:
+    name: Live model smoke test (on demand)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_live_models == true
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-15-rust
+
+      - name: Build release binary
+        run: cargo build --release --bin ane-sidecar
+
+      - name: Pull starter 4D model and run ANE audit
+        run: |
+          ./target/release/ane-sidecar pull bge-small-en-v1.5-ane4d
+          ./target/release/ane-sidecar audit --model bge-small-en-v1.5-ane4d
+
+      - name: Run HTTP E2E tests
+        run: cargo test -p ane-server --test http_e2e
