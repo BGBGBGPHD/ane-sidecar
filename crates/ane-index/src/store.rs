@@ -963,6 +963,18 @@ impl IndexStore {
 
     /// Run filtered hybrid search (`path_glob`, `lang`, `git_modified_only`) with optional
     /// ANE reranking. Delegates directly to [`Self::search`] when `filters` is empty.
+    /// Verify that the stored index metadata is compatible with `embedder`.
+    pub fn check_model_compatibility(&self, embedder: &AneEmbedder) -> Result<()> {
+        let conn = self.lock_conn()?;
+        check_model_compatibility_conn(
+            &conn,
+            &self.db_path,
+            &embedder.manifest().name,
+            &embedder.manifest().hf_id,
+            embedder.manifest().dim,
+        )
+    }
+
     pub fn search_filtered(
         &self,
         query: &str,
@@ -978,26 +990,44 @@ impl IndexStore {
         if opts.top_k == 0 || query.trim().is_empty() {
             return Ok(Vec::new());
         }
-        {
-            let conn = self.lock_conn()?;
-            check_model_compatibility_conn(
-                &conn,
-                &self.db_path,
-                &embedder.manifest().name,
-                &embedder.manifest().hf_id,
-                embedder.manifest().dim,
-            )?;
-        }
-
+        self.check_model_compatibility(embedder)?;
         let query_vec = embedder.embed_query(query)?.embedding;
+        self.search_with_query_vec_filtered(
+            query,
+            &query_vec,
+            reranker,
+            opts,
+            filters,
+            workspace_root,
+        )
+    }
+
+    /// Run filtered hybrid search (and optional cross-encoder reranking) using a precomputed
+    /// query embedding vector so callers such as `ane_pack_context` avoid embedding twice.
+    pub fn search_with_query_vec_filtered(
+        &self,
+        query: &str,
+        query_vec: &[f32],
+        reranker: Option<&AneReranker>,
+        opts: &SearchOptions,
+        filters: &SearchFilters,
+        workspace_root: Option<&Path>,
+    ) -> Result<Vec<SearchHit>> {
+        if opts.top_k == 0 || query.trim().is_empty() || query_vec.is_empty() {
+            return Ok(Vec::new());
+        }
         let use_active_rerank = opts.use_rerank && reranker.is_some();
         let base_pool = if use_active_rerank {
             adaptive_rerank_pool_size(opts.top_k).max(opts.top_k)
         } else {
             RRF_CANDIDATE_POOL.max(opts.top_k)
         };
-        let fetch_pool = (base_pool.saturating_mul(8)).max(200);
-        let raw_candidates = self.retrieve_candidates(query, &query_vec, fetch_pool)?;
+        let fetch_pool = if filters.is_empty() {
+            base_pool
+        } else {
+            (base_pool.saturating_mul(8)).max(200)
+        };
+        let raw_candidates = self.retrieve_candidates(query, query_vec, fetch_pool)?;
         let mut candidates = apply_search_filters(raw_candidates, filters, workspace_root)?;
 
         if opts.use_rerank {

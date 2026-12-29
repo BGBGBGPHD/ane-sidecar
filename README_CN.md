@@ -234,7 +234,7 @@ Homebrew Formula 在 [`packaging/homebrew/ane-sidecar.rb`](packaging/homebrew/an
 
 ### 共享守护进程与轻量 MCP 代理
 
-`ane-sidecar mcp` 默认以轻量 stdio 代理模式运行，通过仅限当前用户的 `0600` Unix Domain Socket `~/.ane-sidecar/daemon.sock` 连接本地共享守护进程（可用 `--daemon-sock <path>` 或 `ANE_SIDECAR_DAEMON_SOCK` 修改路径）。后台还没有守护进程时，代理会自动拉起一个并自动回退可用端口。多个 IDE 窗口和 Agent 会话共用同一份模型内存、微批调度队列，以及通过 `ane/register_workspace`（仅限 UDS）注册的多工作区文件监听。需要单进程隔离运行时，传 `--standalone` 或设置 `ANE_SIDECAR_MCP_STANDALONE=1`。
+`ane-sidecar mcp` 默认以轻量 stdio 代理模式运行，通过仅限当前用户的 `0600` Unix Domain Socket `~/.ane-sidecar/daemon.sock` 连接本地共享守护进程（可用 `--daemon-sock <path>` 或 `ANE_SIDECAR_DAEMON_SOCK` 修改路径）。后台还没有守护进程时，代理会先拿跨进程锁 `daemon.lock` 再拉起一个进程并自动回退可用端口，同时写入仅当前用户可读的 `daemon.json` 元数据；守护进程重启后代理会自动重连并重新注册工作区。多个 IDE 窗口和 Agent 会话共用同一份模型内存、缓存的 `IndexStore` 与 `MemoryStore`、微批调度队列，以及通过 `ane/register_workspace`（仅限 UDS）注册的多工作区文件监听。可用 `ane-sidecar daemon status|stop|restart` 管理后台进程，用 `ane-sidecar register-workspace <dir>` 供 hook 零 Python 调用；需要单进程隔离运行时传 `--standalone` 或设置 `ANE_SIDECAR_MCP_STANDALONE=1`。
 
 ### 在 Agent Harness 中高效调用
 

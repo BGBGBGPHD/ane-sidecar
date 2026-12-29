@@ -4,7 +4,8 @@ pub mod batcher;
 pub mod mcp;
 pub mod openai;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -19,13 +20,14 @@ use ane_coreml::{
     PowerSampler, QosClass,
 };
 use ane_engine::{resolve_model_dir, AneClipEngine, AneEmbedder, AneReranker, StatefulAneEmbedder};
-use ane_index::{default_memory_db_path, spawn_watcher, IndexStore, WatcherHandle};
+use ane_index::{default_memory_db_path, spawn_watcher, IndexStore, MemoryStore, WatcherHandle};
 
 pub use batcher::{BatcherConfig, BatcherStatsSnapshot, EmbedBatcher};
 pub use mcp::{
-    bind_daemon_socket, default_daemon_socket_path, handle_jsonrpc_message,
-    handle_jsonrpc_message_with_workspace, run_mcp_stdio, run_mcp_uds_proxy, serve_mcp_uds,
-    SocketFileGuard,
+    bind_daemon_socket, default_daemon_meta_path, default_daemon_socket_path,
+    handle_jsonrpc_message, handle_jsonrpc_message_with_workspace, read_daemon_metadata,
+    run_mcp_stdio, run_mcp_uds_proxy, send_uds_register_workspace, serve_mcp_uds,
+    write_daemon_metadata, DaemonMetadata, SocketFileGuard,
 };
 pub use openai::{build_router, serve_http};
 
@@ -40,6 +42,7 @@ pub struct ServerStats {
     pub requests_served: AtomicU64,
     pub embed_requests: AtomicU64,
     pub rerank_requests: AtomicU64,
+    pub mcp_requests: AtomicU64,
     pub total_tokens_embedded: AtomicU64,
     pub total_tokens_reranked: AtomicU64,
     pub total_latency_us: AtomicU64,
@@ -51,6 +54,7 @@ pub struct ServerStatsSnapshot {
     pub requests_served: u64,
     pub embed_requests: u64,
     pub rerank_requests: u64,
+    pub mcp_requests: u64,
     pub total_tokens_embedded: u64,
     pub total_tokens_reranked: u64,
     pub avg_latency_ms: f64,
@@ -82,11 +86,20 @@ impl ServerStats {
             .fetch_add(latency_us, Ordering::Relaxed);
     }
 
+    /// Record a completed MCP tool call (without double-counting embed/rerank token totals).
+    pub fn record_mcp(&self, latency_us: u64) {
+        self.requests_served.fetch_add(1, Ordering::Relaxed);
+        self.mcp_requests.fetch_add(1, Ordering::Relaxed);
+        self.total_latency_us
+            .fetch_add(latency_us, Ordering::Relaxed);
+    }
+
     /// Capture a consistent-enough relaxed snapshot of current metrics.
     pub fn snapshot(&self) -> ServerStatsSnapshot {
         let requests_served = self.requests_served.load(Ordering::Relaxed);
         let embed_requests = self.embed_requests.load(Ordering::Relaxed);
         let rerank_requests = self.rerank_requests.load(Ordering::Relaxed);
+        let mcp_requests = self.mcp_requests.load(Ordering::Relaxed);
         let total_tokens_embedded = self.total_tokens_embedded.load(Ordering::Relaxed);
         let total_tokens_reranked = self.total_tokens_reranked.load(Ordering::Relaxed);
         let total_latency_us = self.total_latency_us.load(Ordering::Relaxed);
@@ -100,6 +113,7 @@ impl ServerStats {
             requests_served,
             embed_requests,
             rerank_requests,
+            mcp_requests,
             total_tokens_embedded,
             total_tokens_reranked,
             avg_latency_ms,
@@ -118,6 +132,10 @@ pub struct AppState {
     pub memory_db_path: PathBuf,
     pub allowed_roots: std::sync::RwLock<Vec<PathBuf>>,
     watched_workspaces: std::sync::Mutex<HashMap<PathBuf, WatcherHandle>>,
+    index_stores: std::sync::Mutex<HashMap<PathBuf, Arc<IndexStore>>>,
+    memory_store: std::sync::Mutex<Option<(PathBuf, Arc<MemoryStore>)>>,
+    indexing_workspaces: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
+    bound_http_addr: std::sync::RwLock<Option<SocketAddr>>,
     clip_engine: std::sync::Mutex<Option<(String, Arc<AneClipEngine>)>>,
     pub http_mcp_enabled: bool,
     pub auth_token: Option<String>,
@@ -156,6 +174,10 @@ impl AppState {
             memory_db_path: default_memory_db_path(),
             allowed_roots: std::sync::RwLock::new(allowed_roots),
             watched_workspaces: std::sync::Mutex::new(HashMap::new()),
+            index_stores: std::sync::Mutex::new(HashMap::new()),
+            memory_store: std::sync::Mutex::new(None),
+            indexing_workspaces: Arc::new(std::sync::Mutex::new(HashSet::new())),
+            bound_http_addr: std::sync::RwLock::new(None),
             clip_engine: std::sync::Mutex::new(None),
             http_mcp_enabled: false,
             auth_token: None,
@@ -316,6 +338,97 @@ impl AppState {
         }
     }
 
+    /// Register an already-opened [`IndexStore`] for `workspace` so watchers, HTTP `/v1/search`,
+    /// and MCP tools share one instance and its warm `VectorCache`.
+    pub fn register_index_store(&self, workspace: &Path, store: Arc<IndexStore>) {
+        let canon = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+        if let Ok(mut guard) = self.index_stores.lock() {
+            guard.insert(canon, store);
+        }
+    }
+
+    /// Return a cached [`IndexStore`] for `workspace`, opening and caching it on first access.
+    pub fn get_or_open_index_store(&self, workspace: &Path) -> Result<Arc<IndexStore>> {
+        let canon = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+        {
+            let guard = self
+                .index_stores
+                .lock()
+                .map_err(|_| anyhow::anyhow!("index_stores mutex poisoned"))?;
+            if let Some(store) = guard.get(&canon) {
+                return Ok(Arc::clone(store));
+            }
+        }
+        let opened = Arc::new(IndexStore::open_for_workspace(&canon)?);
+        let mut guard = self
+            .index_stores
+            .lock()
+            .map_err(|_| anyhow::anyhow!("index_stores mutex poisoned"))?;
+        Ok(Arc::clone(
+            guard.entry(canon).or_insert_with(|| Arc::clone(&opened)),
+        ))
+    }
+
+    /// Return a cached [`MemoryStore`] for `self.memory_db_path`, opening it on first access.
+    pub fn get_or_open_memory_store(&self) -> Result<Arc<MemoryStore>> {
+        let path = self.memory_db_path.clone();
+        {
+            let guard = self
+                .memory_store
+                .lock()
+                .map_err(|_| anyhow::anyhow!("memory_store mutex poisoned"))?;
+            if let Some((cached_path, store)) = guard.as_ref() {
+                if *cached_path == path {
+                    return Ok(Arc::clone(store));
+                }
+            }
+        }
+        let opened = Arc::new(MemoryStore::open(&path)?);
+        let mut guard = self
+            .memory_store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("memory_store mutex poisoned"))?;
+        if let Some((cached_path, store)) = guard.as_ref() {
+            if *cached_path == path {
+                return Ok(Arc::clone(store));
+            }
+        }
+        *guard = Some((path, Arc::clone(&opened)));
+        Ok(opened)
+    }
+
+    /// Record the actual TCP address bound by the HTTP server (supports ephemeral port fallback).
+    pub fn set_bound_http_addr(&self, addr: SocketAddr) {
+        if let Ok(mut guard) = self.bound_http_addr.write() {
+            *guard = Some(addr);
+        }
+    }
+
+    /// Return the actual TCP address bound by the HTTP server, if started.
+    pub fn bound_http_addr(&self) -> Option<SocketAddr> {
+        self.bound_http_addr.read().ok().and_then(|g| *g)
+    }
+
+    /// Check whether a background initial index is currently running for `workspace`.
+    pub fn is_workspace_indexing(&self, workspace: &Path) -> bool {
+        let canon = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+        self.indexing_workspaces
+            .lock()
+            .map(|g| g.contains(&canon))
+            .unwrap_or(false)
+    }
+
+    /// Return a sorted list of workspaces currently undergoing background initial indexing.
+    pub fn indexing_workspaces_snapshot(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = self
+            .indexing_workspaces
+            .lock()
+            .map(|g| g.iter().cloned().collect())
+            .unwrap_or_default();
+        out.sort();
+        out
+    }
+
     /// Register a workspace root in the shared daemon: adds it to `allowed_roots` and, when
     /// `watch` is `true` and an embedder is loaded, starts a debounced filesystem watcher plus
     /// non-blocking background initial indexing if not already watched.
@@ -340,12 +453,12 @@ impl AppState {
             return Ok(canonical);
         }
 
-        let store = Arc::new(IndexStore::open_for_workspace(&canonical).map_err(|err| {
+        let store = self.get_or_open_index_store(&canonical).map_err(|err| {
             format!(
                 "failed to open index for workspace '{}': {err}",
                 canonical.display()
             )
-        })?);
+        })?;
         let handle = spawn_watcher(canonical.clone(), Arc::clone(&store), Arc::clone(&embedder))
             .map_err(|err| {
                 format!(
@@ -357,9 +470,28 @@ impl AppState {
         drop(guard);
 
         let ws_for_task = canonical.clone();
+        let indexing_set = Arc::clone(&self.indexing_workspaces);
+        if let Ok(mut idx_guard) = indexing_set.lock() {
+            idx_guard.insert(canonical.clone());
+        }
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            rt.spawn_blocking(
-                move || match store.index_workspace(&ws_for_task, &embedder) {
+            rt.spawn_blocking(move || {
+                struct IndexingGuard {
+                    set: Arc<std::sync::Mutex<HashSet<PathBuf>>>,
+                    ws: PathBuf,
+                }
+                impl Drop for IndexingGuard {
+                    fn drop(&mut self) {
+                        if let Ok(mut g) = self.set.lock() {
+                            g.remove(&self.ws);
+                        }
+                    }
+                }
+                let _guard = IndexingGuard {
+                    set: indexing_set,
+                    ws: ws_for_task.clone(),
+                };
+                match store.index_workspace(&ws_for_task, &embedder) {
                     Ok(stats) => {
                         tracing::info!(
                             workspace = %ws_for_task.display(),
@@ -374,8 +506,10 @@ impl AppState {
                             "background workspace index failed"
                         );
                     }
-                },
-            );
+                }
+            });
+        } else if let Ok(mut idx_guard) = self.indexing_workspaces.lock() {
+            idx_guard.remove(&canonical);
         }
 
         Ok(canonical)

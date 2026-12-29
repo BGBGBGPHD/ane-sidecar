@@ -30,8 +30,9 @@ use ane_engine::{
 };
 use ane_index::{spawn_watcher, IndexStore, SearchOptions};
 use ane_server::{
-    bind_daemon_socket, default_daemon_socket_path, run_mcp_stdio, run_mcp_uds_proxy, serve_http,
-    serve_mcp_uds, AppState,
+    bind_daemon_socket, default_daemon_meta_path, default_daemon_socket_path, read_daemon_metadata,
+    run_mcp_stdio, run_mcp_uds_proxy, send_uds_register_workspace, serve_http, serve_mcp_uds,
+    write_daemon_metadata, AppState, DaemonMetadata,
 };
 
 const DEFAULT_EMBED_MODEL: &str = "bge-small-en-v1.5";
@@ -369,10 +370,58 @@ enum Commands {
         json: bool,
     },
 
+    /// Manage the shared background `ane-sidecar` daemon (status, stop, restart).
+    Daemon {
+        #[command(subcommand)]
+        action: DaemonAction,
+    },
+
+    /// Register a workspace directory with the running shared daemon over UDS (zero-Python hook helper).
+    RegisterWorkspace {
+        /// Workspace directory path to register and watch.
+        path: PathBuf,
+        #[arg(long, env = "ANE_SIDECAR_DAEMON_SOCK")]
+        daemon_sock: Option<PathBuf>,
+        #[arg(long)]
+        no_watch: bool,
+        #[arg(long)]
+        ensure_daemon: bool,
+        /// Exit 0 silently if no daemon is running and --ensure-daemon is not set.
+        #[arg(long)]
+        quiet: bool,
+    },
+
     /// Inspect locally installed ANE models.
     Models {
         #[command(subcommand)]
         action: ModelsAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DaemonAction {
+    /// Show shared daemon status, PID, socket path, and actual HTTP/Dashboard URL.
+    Status {
+        #[arg(long, env = "ANE_SIDECAR_DAEMON_SOCK")]
+        daemon_sock: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop the running shared daemon gracefully (SIGTERM).
+    Stop {
+        #[arg(long, env = "ANE_SIDECAR_DAEMON_SOCK")]
+        daemon_sock: Option<PathBuf>,
+    },
+    /// Restart the shared daemon (optionally switching models).
+    Restart {
+        #[arg(long, env = "ANE_SIDECAR_DAEMON_SOCK")]
+        daemon_sock: Option<PathBuf>,
+        #[arg(long)]
+        embed_model: Option<String>,
+        #[arg(long)]
+        rerank_model: Option<String>,
+        #[arg(long, default_value = "ane")]
+        compute: String,
     },
 }
 
@@ -779,6 +828,40 @@ async fn main() -> Result<()> {
             json: as_json,
         } => cmd_search_images(dir, query, top_k, model, compute, as_json, model_dir),
 
+        Commands::Daemon { action } => match action {
+            DaemonAction::Status {
+                daemon_sock,
+                json: as_json,
+            } => cmd_daemon_status(daemon_sock, as_json).await,
+            DaemonAction::Stop { daemon_sock } => cmd_daemon_stop(daemon_sock).await,
+            DaemonAction::Restart {
+                daemon_sock,
+                embed_model,
+                rerank_model,
+                compute,
+            } => {
+                cmd_daemon_restart(daemon_sock, embed_model, rerank_model, compute, model_dir).await
+            }
+        },
+
+        Commands::RegisterWorkspace {
+            path,
+            daemon_sock,
+            no_watch,
+            ensure_daemon,
+            quiet,
+        } => {
+            cmd_register_workspace(
+                path,
+                daemon_sock,
+                !no_watch,
+                ensure_daemon,
+                quiet,
+                model_dir,
+            )
+            .await
+        }
+
         Commands::Models { action } => match action {
             ModelsAction::List { json: as_json } => cmd_models_list(as_json, model_dir),
             ModelsAction::Catalog { json: as_json } => cmd_models_catalog(as_json, model_dir),
@@ -1110,6 +1193,7 @@ async fn cmd_serve(opts: ServeOptions, model_dir: Option<&Path>) -> Result<()> {
             );
             Some((
                 watch_path.clone(),
+                Arc::clone(&store),
                 spawn_watcher(watch_path, store, embedder.clone())?,
             ))
         } else {
@@ -1121,7 +1205,8 @@ async fn cmd_serve(opts: ServeOptions, model_dir: Option<&Path>) -> Result<()> {
                 .with_allowed_roots(allowed_roots)
                 .with_http_mcp(enable_http_mcp, normalized_token),
         );
-        if let Some((watch_root, handle)) = watcher {
+        if let Some((watch_root, store, handle)) = watcher {
+            state.register_index_store(&watch_root, store);
             state.track_watcher(watch_root, handle);
         }
         state
@@ -1147,6 +1232,7 @@ async fn cmd_serve(opts: ServeOptions, model_dir: Option<&Path>) -> Result<()> {
         }
     };
     let bound_addr = listener.local_addr().unwrap_or(addr);
+    state.set_bound_http_addr(bound_addr);
 
     #[cfg(unix)]
     let uds_runtime = if !is_stateful_mode && !no_daemon_sock {
@@ -1155,6 +1241,22 @@ async fn cmd_serve(opts: ServeOptions, model_dir: Option<&Path>) -> Result<()> {
         if explicit_sock || port == 8765 || daemon_auto {
             match bind_daemon_socket(&sock_path).await {
                 Ok((uds_listener, sock_guard)) => {
+                    let started_at_unix = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    let meta = DaemonMetadata {
+                        pid: std::process::id(),
+                        socket: sock_path.display().to_string(),
+                        http_addr: bound_addr.to_string(),
+                        dashboard_url: format!("http://{bound_addr}/dashboard"),
+                        embed_model: state.embedder.as_ref().map(|e| e.manifest().name.clone()),
+                        rerank_model: state.reranker.as_ref().map(|r| r.manifest().name.clone()),
+                        started_at_unix,
+                    };
+                    if let Err(err) = write_daemon_metadata(&sock_path, &meta) {
+                        warn!(error = %err, "failed to write daemon metadata JSON");
+                    }
                     let uds_state = Arc::clone(&state);
                     let uds_task = tokio::spawn(async move {
                         serve_mcp_uds(uds_listener, uds_state).await;
@@ -1308,6 +1410,81 @@ async fn cmd_mcp(
 }
 
 #[cfg(unix)]
+struct DaemonSpawnLock(fs::File);
+
+#[cfg(unix)]
+impl DaemonSpawnLock {
+    fn acquire(lock_path: &Path) -> Result<Self> {
+        use std::os::unix::io::AsRawFd;
+        extern "C" {
+            fn flock(fd: i32, operation: i32) -> i32;
+        }
+        const LOCK_EX: i32 = 2;
+
+        if let Some(parent) = lock_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(lock_path)
+            .with_context(|| format!("failed to open daemon lock {}", lock_path.display()))?;
+        // SAFETY: `file` holds a valid open descriptor for the duration of the call.
+        let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX) };
+        if rc != 0 {
+            bail!(
+                "failed to acquire daemon lock {}: {}",
+                lock_path.display(),
+                std::io::Error::last_os_error()
+            );
+        }
+        Ok(Self(file))
+    }
+}
+
+#[cfg(unix)]
+impl Drop for DaemonSpawnLock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        extern "C" {
+            fn flock(fd: i32, operation: i32) -> i32;
+        }
+        const LOCK_UN: i32 = 8;
+        // SAFETY: descriptor remains open until `self.0` drops after `Drop::drop`.
+        let _ = unsafe { flock(self.0.as_raw_fd(), LOCK_UN) };
+    }
+}
+
+#[cfg(unix)]
+fn daemon_lock_path_for(sock_path: &Path) -> PathBuf {
+    let mut name = sock_path
+        .file_stem()
+        .map(|s| s.to_os_string())
+        .unwrap_or_else(|| std::ffi::OsString::from("daemon"));
+    name.push(".lock");
+    sock_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join(&name))
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+#[cfg(unix)]
+async fn is_daemon_socket_alive(sock_path: &Path) -> bool {
+    sock_path.exists()
+        && tokio::time::timeout(
+            Duration::from_millis(300),
+            tokio::net::UnixStream::connect(sock_path),
+        )
+        .await
+        .is_ok_and(|r| r.is_ok())
+}
+
+#[cfg(unix)]
 async fn ensure_shared_daemon_running(
     sock_path: &Path,
     embed_model: Option<&str>,
@@ -1318,14 +1495,16 @@ async fn ensure_shared_daemon_running(
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
 
-    if sock_path.exists()
-        && tokio::time::timeout(
-            Duration::from_millis(300),
-            tokio::net::UnixStream::connect(sock_path),
-        )
-        .await
-        .is_ok_and(|r| r.is_ok())
-    {
+    if is_daemon_socket_alive(sock_path).await {
+        return Ok(());
+    }
+
+    // Serialize concurrent cold starts across multiple IDE windows / agents.
+    let lock_path = daemon_lock_path_for(sock_path);
+    let _spawn_lock = DaemonSpawnLock::acquire(&lock_path)?;
+
+    // Re-check after acquiring the cross-process lock.
+    if is_daemon_socket_alive(sock_path).await {
         return Ok(());
     }
 
@@ -1414,6 +1593,197 @@ async fn ensure_shared_daemon_running(
         sock_path.display(),
         log_path.display()
     )
+}
+
+#[cfg(unix)]
+fn is_pid_alive(pid: u32) -> bool {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: signal 0 performs existence/permission check without delivering a signal.
+    unsafe { kill(pid as i32, 0) == 0 }
+}
+
+#[cfg(unix)]
+fn send_sigterm(pid: u32) -> Result<()> {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGTERM: i32 = 15;
+    // SAFETY: caller sends graceful termination signal to daemon PID read from owner-only metadata.
+    let rc = unsafe { kill(pid as i32, SIGTERM) };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        bail!("failed to send SIGTERM to pid {pid}: {err}");
+    }
+    Ok(())
+}
+
+async fn cmd_daemon_status(daemon_sock: Option<PathBuf>, as_json: bool) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let sock_path = daemon_sock.unwrap_or_else(default_daemon_socket_path);
+        let alive = is_daemon_socket_alive(&sock_path).await;
+        let meta = read_daemon_metadata(&sock_path);
+        let meta_path = default_daemon_meta_path(&sock_path);
+        if as_json {
+            let payload = json!({
+                "running": alive,
+                "socket": sock_path.display().to_string(),
+                "metadata_path": meta_path.display().to_string(),
+                "metadata": meta,
+            });
+            println!("{}", serde_json::to_string_pretty(&payload)?);
+        } else if alive {
+            println!("ane-sidecar daemon: running");
+            println!("  socket: {}", sock_path.display());
+            if let Some(m) = meta {
+                println!("  pid: {}", m.pid);
+                println!("  http: http://{}", m.http_addr);
+                println!("  dashboard: {}", m.dashboard_url);
+                if let Some(em) = m.embed_model {
+                    println!("  embed_model: {em}");
+                }
+                if let Some(rm) = m.rerank_model {
+                    println!("  rerank_model: {rm}");
+                }
+            }
+        } else {
+            println!("ane-sidecar daemon: stopped ({})", sock_path.display());
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (daemon_sock, as_json);
+        bail!("shared Unix domain socket daemon is only supported on Unix platforms");
+    }
+}
+
+async fn cmd_daemon_stop(daemon_sock: Option<PathBuf>) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let sock_path = daemon_sock.unwrap_or_else(default_daemon_socket_path);
+        let meta = read_daemon_metadata(&sock_path);
+        let Some(meta) = meta else {
+            if is_daemon_socket_alive(&sock_path).await {
+                bail!(
+                    "daemon socket {} is active but metadata file {} is missing; stop the process manually",
+                    sock_path.display(),
+                    default_daemon_meta_path(&sock_path).display()
+                );
+            }
+            println!("ane-sidecar daemon is not running");
+            return Ok(());
+        };
+        if is_pid_alive(meta.pid) {
+            send_sigterm(meta.pid)?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if !is_pid_alive(meta.pid) && !is_daemon_socket_alive(&sock_path).await {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            if is_pid_alive(meta.pid) {
+                bail!(
+                    "daemon pid {} did not exit within 5s after SIGTERM",
+                    meta.pid
+                );
+            }
+            println!("stopped ane-sidecar daemon (pid {})", meta.pid);
+        } else {
+            let _ = fs::remove_file(&sock_path);
+            let _ = fs::remove_file(default_daemon_meta_path(&sock_path));
+            println!("cleaned up stale daemon metadata (pid {})", meta.pid);
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = daemon_sock;
+        bail!("shared Unix domain socket daemon is only supported on Unix platforms");
+    }
+}
+
+async fn cmd_daemon_restart(
+    daemon_sock: Option<PathBuf>,
+    embed_model: Option<String>,
+    rerank_model: Option<String>,
+    compute: String,
+    model_dir: Option<&Path>,
+) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let sock_path = daemon_sock.unwrap_or_else(default_daemon_socket_path);
+        let prev = read_daemon_metadata(&sock_path);
+        cmd_daemon_stop(Some(sock_path.clone())).await?;
+        let eff_embed = embed_model.or_else(|| prev.as_ref().and_then(|m| m.embed_model.clone()));
+        let eff_rerank =
+            rerank_model.or_else(|| prev.as_ref().and_then(|m| m.rerank_model.clone()));
+        ensure_shared_daemon_running(
+            &sock_path,
+            eff_embed.as_deref(),
+            eff_rerank.as_deref(),
+            &compute,
+            model_dir,
+        )
+        .await?;
+        cmd_daemon_status(Some(sock_path), false).await
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (daemon_sock, embed_model, rerank_model, compute, model_dir);
+        bail!("shared Unix domain socket daemon is only supported on Unix platforms");
+    }
+}
+
+async fn cmd_register_workspace(
+    path: PathBuf,
+    daemon_sock: Option<PathBuf>,
+    watch: bool,
+    ensure_daemon: bool,
+    quiet: bool,
+    model_dir: Option<&Path>,
+) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let sock_path = daemon_sock.unwrap_or_else(default_daemon_socket_path);
+        if !is_daemon_socket_alive(&sock_path).await {
+            if ensure_daemon {
+                ensure_shared_daemon_running(&sock_path, None, None, "ane", model_dir).await?;
+            } else if quiet {
+                return Ok(());
+            } else {
+                bail!(
+                    "ane-sidecar daemon is not running on {}",
+                    sock_path.display()
+                );
+            }
+        }
+        match send_uds_register_workspace(&sock_path, &path, watch).await {
+            Ok(res) => {
+                if !quiet {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                }
+                Ok(())
+            }
+            Err(_) if quiet => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, daemon_sock, watch, ensure_daemon, quiet, model_dir);
+        if quiet {
+            Ok(())
+        } else {
+            bail!("shared Unix domain socket daemon is only supported on Unix platforms")
+        }
+    }
 }
 
 fn cmd_index(
@@ -5573,5 +5943,32 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn daemon_and_register_workspace_cli_parse() {
+        let parsed = Cli::try_parse_from(["ane-sidecar", "daemon", "status", "--json"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            Commands::Daemon {
+                action: DaemonAction::Status { json: true, .. }
+            }
+        ));
+
+        let reg = Cli::try_parse_from([
+            "ane-sidecar",
+            "register-workspace",
+            "/tmp/my-repo",
+            "--quiet",
+        ])
+        .unwrap();
+        assert!(matches!(
+            reg.command,
+            Commands::RegisterWorkspace {
+                quiet: true,
+                no_watch: false,
+                ..
+            }
+        ));
     }
 }

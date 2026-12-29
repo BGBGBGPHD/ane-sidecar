@@ -24,7 +24,7 @@ use ane_coreml::{
     ThermalState,
 };
 use ane_engine::{l2_normalize, list_local_models, model_catalog};
-use ane_index::{IndexStore, SearchHit, SearchOptions};
+use ane_index::{SearchHit, SearchOptions};
 
 use crate::batcher::{BatcherStatsSnapshot, SubmitError};
 use crate::mcp::handle_jsonrpc_message;
@@ -999,8 +999,9 @@ async fn search_handler(
     let query_for_task = query.clone();
     let workspace_for_task = workspace.clone();
     let start = Instant::now();
+    let state_for_task = Arc::clone(&state);
     let hits = tokio::task::spawn_blocking(move || -> Result<Vec<SearchHit>> {
-        let store = IndexStore::open_for_workspace(&workspace_for_task)?;
+        let store = state_for_task.get_or_open_index_store(&workspace_for_task)?;
         let opts = SearchOptions { top_k, use_rerank };
         store.search(&query_for_task, &embedder, reranker.as_deref(), &opts)
     })
@@ -1008,7 +1009,16 @@ async fn search_handler(
     .map_err(|err| ApiError::internal(format!("search task panicked: {err}")))?
     .map_err(|err| ApiError::internal(format!("search failed: {err}")))?;
 
-    let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let elapsed = start.elapsed();
+    state
+        .stats
+        .requests_served
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    state.stats.total_latency_us.fetch_add(
+        elapsed.as_micros() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    let elapsed_ms = elapsed.as_secs_f64() * 1000.0;
     let count = hits.len();
 
     Ok(Json(SearchResponse {

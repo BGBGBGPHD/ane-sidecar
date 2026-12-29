@@ -586,8 +586,63 @@ impl MemoryStore {
         })
     }
 
+    /// Find the closest semantically similar memory in `scope` (excluding `exclude_id`)
+    /// whose cosine similarity meets or exceeds `threshold`.
+    pub fn find_near_duplicate_in_scope(
+        &self,
+        scope: &str,
+        embedding: &[f32],
+        exclude_id: i64,
+        threshold: f32,
+    ) -> Result<Option<(MemoryRecord, f32)>> {
+        if embedding.is_empty() {
+            return Ok(None);
+        }
+        let norm_scope = normalize_scope(scope);
+        let mut q_norm = embedding.to_vec();
+        l2_normalize(&mut q_norm);
+
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, content, scope, tags_json, source, embedding, created_at, updated_at, access_count
+             FROM memories WHERE scope = ?1 AND id != ?2",
+        )?;
+        let rows = stmt.query_map(params![norm_scope, exclude_id], |r| {
+            let tags_json: String = r.get(3)?;
+            let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+            let blob: Vec<u8> = r.get(5)?;
+            Ok((
+                MemoryRecord {
+                    id: r.get(0)?,
+                    content: r.get(1)?,
+                    scope: r.get(2)?,
+                    tags,
+                    source: r.get(4)?,
+                    created_at: r.get(6)?,
+                    updated_at: r.get(7)?,
+                    access_count: r.get(8)?,
+                },
+                blob,
+            ))
+        })?;
+
+        let mut best: Option<(MemoryRecord, f32)> = None;
+        for item in rows {
+            let (rec, blob) = item?;
+            let emb = decode_embedding_blob(&blob, q_norm.len());
+            if emb.len() != q_norm.len() {
+                continue;
+            }
+            let sim = dot_product(&q_norm, &emb);
+            if sim >= threshold && best.as_ref().is_none_or(|(_, b)| sim > *b) {
+                best = Some((rec, sim));
+            }
+        }
+        Ok(best)
+    }
+
     /// Automatically re-embed existing memories if the active embedding model changed.
-    fn ensure_model_aligned(&self, embedder: &AneEmbedder) -> Result<()> {
+    pub fn ensure_model_aligned(&self, embedder: &AneEmbedder) -> Result<()> {
         let target_dim = embedder.manifest().dim;
         let target_name = embedder.manifest().name.as_str();
         let target_hf = embedder.manifest().hf_id.as_str();
@@ -1038,6 +1093,65 @@ mod tests {
             .unwrap();
         assert_eq!(n2, 1);
         assert_eq!(store.stats().unwrap().total_memories, 0);
+
+        let _ = fs::remove_dir_all(db.parent().unwrap());
+    }
+
+    #[test]
+    fn find_near_duplicate_detects_high_cosine_in_same_scope_only() {
+        let db = std::env::temp_dir()
+            .join(format!("ane-mem-dup-{}", std::process::id()))
+            .join("memories.db");
+        let _ = fs::remove_dir_all(db.parent().unwrap());
+        let store = MemoryStore::open(&db).unwrap();
+
+        let (m1, _) = store
+            .remember_with_vector(
+                "Use 4D Conv2d on M4",
+                &[1.0, 0.0, 0.0],
+                &RememberOptions {
+                    scope: "project:/a".to_string(),
+                    tags: vec![],
+                    source: Some("codex".to_string()),
+                },
+            )
+            .unwrap();
+        let (m2, _) = store
+            .remember_with_vector(
+                "On M4 prefer 4D Conv2d layout",
+                &[0.99, 0.14, 0.0],
+                &RememberOptions {
+                    scope: "project:/a".to_string(),
+                    tags: vec![],
+                    source: Some("antigravity".to_string()),
+                },
+            )
+            .unwrap();
+        // Same vector in a different scope should not match.
+        let (m3, _) = store
+            .remember_with_vector(
+                "Use 4D Conv2d on M4 in repo B",
+                &[1.0, 0.0, 0.0],
+                &RememberOptions {
+                    scope: "project:/b".to_string(),
+                    tags: vec![],
+                    source: None,
+                },
+            )
+            .unwrap();
+
+        let dup = store
+            .find_near_duplicate_in_scope("project:/a", &[0.99, 0.14, 0.0], m2.id, 0.94)
+            .unwrap();
+        assert!(dup.is_some());
+        let (rec, sim) = dup.unwrap();
+        assert_eq!(rec.id, m1.id);
+        assert!(sim >= 0.94, "expected sim >= 0.94, got {sim}");
+
+        let none_in_c = store
+            .find_near_duplicate_in_scope("project:/b", &[1.0, 0.0, 0.0], m3.id, 0.94)
+            .unwrap();
+        assert!(none_in_c.is_none());
 
         let _ = fs::remove_dir_all(db.parent().unwrap());
     }

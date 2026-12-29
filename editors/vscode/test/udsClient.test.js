@@ -12,9 +12,10 @@ const {
   registerWorkspace,
   callMcpTool,
   formatStatusBar,
+  resolveDashboardUrl,
 } = require("../src/udsClient");
 
-function startMockDaemon(sockPath) {
+function startMockDaemon(sockPath, seenMethods) {
   return new Promise((resolve) => {
     const server = net.createServer((socket) => {
       let buf = "";
@@ -25,6 +26,9 @@ function startMockDaemon(sockPath) {
           if (nl === -1) break;
           const req = JSON.parse(buf.slice(0, nl));
           buf = buf.slice(nl + 1);
+          if (seenMethods) {
+            seenMethods.push(req.method);
+          }
           let resp;
           if (req.method === "ane/register_workspace") {
             resp = {
@@ -77,14 +81,31 @@ test("udsClient connects, registers workspace, calls tools, and handles errors",
   const sock = path.join(dir, "daemon.sock");
   assert.equal(await isDaemonAlive(sock), false);
 
-  const server = await startMockDaemon(sock);
+  const seen = [];
+  const server = await startMockDaemon(sock, seen);
   try {
     assert.equal(await isDaemonAlive(sock), true);
     const reg = await registerWorkspace(sock, "/repo", true, true);
     assert.equal(reg.workspace, "/repo");
 
+    seen.length = 0;
+    const statusNoReg = await callMcpTool(sock, "ane_status", {}, "/repo", { register: false });
+    assert.equal(statusNoReg.index_stats.total_chunks, 1561);
+    assert.deepEqual(seen, ["tools/call"]);
+
+    seen.length = 0;
     const status = await callMcpTool(sock, "ane_status", {}, "/repo");
     assert.equal(status.index_stats.total_chunks, 1561);
+    assert.deepEqual(seen, ["ane/register_workspace", "tools/call"]);
+
+    assert.equal(
+      resolveDashboardUrl({ dashboard_url: "http://127.0.0.1:9999/dashboard" }, "http://127.0.0.1:8765/dashboard"),
+      "http://127.0.0.1:9999/dashboard",
+    );
+    assert.equal(
+      resolveDashboardUrl({ dashboard_url: "https://evil.example.com/phish" }, "http://127.0.0.1:8765/dashboard"),
+      "http://127.0.0.1:8765/dashboard",
+    );
 
     const bar = formatStatusBar(status);
     assert.ok(bar.text.includes("99.6%"));

@@ -187,11 +187,13 @@ async function registerWorkspace(sockPath, workspacePath, watch = true, setDefau
  * @param {string} toolName
  * @param {Record<string, any>} args
  * @param {string} [workspacePath]
+ * @param {{ register?: boolean }} [options]
  * @returns {Promise<any>}
  */
-async function callMcpTool(sockPath, toolName, args, workspacePath) {
+async function callMcpTool(sockPath, toolName, args, workspacePath, options) {
+  const shouldRegister = Boolean(workspacePath) && !(options && options.register === false);
   const reqs = [];
-  if (workspacePath) {
+  if (shouldRegister) {
     reqs.push({
       jsonrpc: "2.0",
       id: "vscode_reg",
@@ -288,6 +290,20 @@ function formatStatusBar(status) {
   };
 }
 
+/**
+ * Return the live loopback `dashboard_url` advertised by `ane_status`, or `fallbackUrl`.
+ * @param {Record<string, any> | null} status
+ * @param {string} fallbackUrl
+ * @returns {string}
+ */
+function resolveDashboardUrl(status, fallbackUrl) {
+  const raw = status && typeof status.dashboard_url === "string" ? status.dashboard_url.trim() : "";
+  if (/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(raw)) {
+    return raw;
+  }
+  return fallbackUrl;
+}
+
 module.exports = {
   defaultSocketPath,
   isDaemonAlive,
@@ -296,4 +312,5 @@ module.exports = {
   registerWorkspace,
   callMcpTool,
   formatStatusBar,
+  resolveDashboardUrl,
 };

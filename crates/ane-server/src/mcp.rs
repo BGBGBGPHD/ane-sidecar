@@ -8,13 +8,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tracing::{debug, info, warn};
 
 use ane_index::{
-    default_db_path_for_workspace, pack_context, ForgetFilter, IndexStore, MemoryStore,
-    RecallOptions, RememberOptions, SearchFilters, SearchOptions,
+    default_db_path_for_workspace, pack_context, ForgetFilter, RecallOptions, RememberOptions,
+    SearchFilters, SearchOptions,
 };
 
 use crate::AppState;
@@ -38,19 +39,88 @@ pub fn default_daemon_socket_path() -> PathBuf {
     home.join(".ane-sidecar").join("daemon.sock")
 }
 
-/// RAII guard that removes a bound Unix domain socket file on drop.
-pub struct SocketFileGuard(PathBuf);
+/// Metadata written next to `daemon.sock` (`daemon.json`) for port/PID discovery.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DaemonMetadata {
+    pub pid: u32,
+    pub socket: String,
+    pub http_addr: String,
+    pub dashboard_url: String,
+    pub embed_model: Option<String>,
+    pub rerank_model: Option<String>,
+    pub started_at_unix: i64,
+}
+
+/// Default metadata path sibling to `sock_path` (e.g. `~/.ane-sidecar/daemon.json`).
+pub fn default_daemon_meta_path(sock_path: &Path) -> PathBuf {
+    let mut name = sock_path
+        .file_stem()
+        .map(|s| s.to_os_string())
+        .unwrap_or_else(|| std::ffi::OsString::from("daemon"));
+    name.push(".json");
+    sock_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join(&name))
+        .unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// Atomically write owner-only (`0o600`) daemon metadata JSON.
+pub fn write_daemon_metadata(sock_path: &Path, meta: &DaemonMetadata) -> Result<PathBuf> {
+    let meta_path = default_daemon_meta_path(sock_path);
+    if let Some(parent) = meta_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let tmp_path = meta_path.with_extension(format!("json.tmp.{}", std::process::id()));
+    let body = serde_json::to_string_pretty(meta)?;
+    std::fs::write(&tmp_path, format!("{body}\n"))
+        .with_context(|| format!("failed to write {}", tmp_path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp_path, &meta_path).with_context(|| {
+        format!(
+            "failed to rename {} -> {}",
+            tmp_path.display(),
+            meta_path.display()
+        )
+    })?;
+    Ok(meta_path)
+}
+
+/// Read daemon metadata JSON if present.
+pub fn read_daemon_metadata(sock_path: &Path) -> Option<DaemonMetadata> {
+    let meta_path = default_daemon_meta_path(sock_path);
+    let raw = std::fs::read_to_string(meta_path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// RAII guard that removes a bound Unix domain socket file and its metadata JSON on drop.
+pub struct SocketFileGuard {
+    sock_path: PathBuf,
+    pid: u32,
+}
 
 impl SocketFileGuard {
     /// Return the guarded socket path.
     pub fn path(&self) -> &Path {
-        &self.0
+        &self.sock_path
     }
 }
 
 impl Drop for SocketFileGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.sock_path);
+        let meta_path = default_daemon_meta_path(&self.sock_path);
+        if let Some(meta) = read_daemon_metadata(&self.sock_path) {
+            if meta.pid == self.pid {
+                let _ = std::fs::remove_file(meta_path);
+            }
+        }
     }
 }
 
@@ -91,7 +161,13 @@ pub async fn bind_daemon_socket(
         .with_context(|| format!("failed to chmod 0600 on {}", path.display()))?;
 
     info!(socket = %path.display(), "bound shared MCP Unix domain socket (0600)");
-    Ok((listener, SocketFileGuard(path.to_path_buf())))
+    Ok((
+        listener,
+        SocketFileGuard {
+            sock_path: path.to_path_buf(),
+            pid: std::process::id(),
+        },
+    ))
 }
 
 /// Serve newline-delimited JSON-RPC 2.0 MCP sessions over an owner-only Unix domain socket.
@@ -204,14 +280,15 @@ fn handle_uds_register_workspace(
     }
 }
 
-/// Bridge local `stdin` / `stdout` to a running shared `ane-sidecar` daemon over Unix domain socket,
-/// registering any workspace roots on connect before forwarding MCP JSON-RPC traffic.
 #[cfg(unix)]
-pub async fn run_mcp_uds_proxy(
+async fn connect_and_register_uds(
     sock_path: &Path,
     workspaces: &[PathBuf],
     primary_workspace: Option<&Path>,
-) -> Result<()> {
+) -> Result<(
+    tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+    tokio::net::unix::OwnedWriteHalf,
+)> {
     let stream = tokio::net::UnixStream::connect(sock_path)
         .await
         .with_context(|| {
@@ -284,35 +361,147 @@ pub async fn run_mcp_uds_proxy(
         }
     }
 
+    Ok((uds_lines, write_half))
+}
+
+/// Send a single `ane/register_workspace` control request to a running shared daemon over UDS.
+#[cfg(unix)]
+pub async fn send_uds_register_workspace(
+    sock_path: &Path,
+    workspace: &Path,
+    watch: bool,
+) -> Result<Value> {
+    let ws_canon = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+    let stream = tokio::net::UnixStream::connect(sock_path)
+        .await
+        .with_context(|| format!("failed to connect to daemon socket {}", sock_path.display()))?;
+    let (read_half, mut write_half) = stream.into_split();
+    let mut uds_lines = BufReader::new(read_half).lines();
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": "cli_register",
+        "method": REGISTER_WORKSPACE_METHOD,
+        "params": {
+            "path": ws_canon.display().to_string(),
+            "watch": watch,
+            "set_default": false
+        }
+    });
+    let line = serde_json::to_string(&req)?;
+    write_half.write_all(line.as_bytes()).await?;
+    write_half.write_all(b"\n").await?;
+    write_half.flush().await?;
+    let Some(resp_line) = uds_lines.next_line().await? else {
+        bail!("daemon closed socket before responding to ane/register_workspace");
+    };
+    let resp: Value = serde_json::from_str(&resp_line)?;
+    if let Some(err) = resp.get("error") {
+        bail!("daemon rejected workspace registration: {err}");
+    }
+    Ok(resp.get("result").cloned().unwrap_or(Value::Null))
+}
+
+/// Bridge local `stdin` / `stdout` to a running shared `ane-sidecar` daemon over Unix domain socket,
+/// registering any workspace roots on connect and transparently reconnecting if the daemon restarts.
+#[cfg(unix)]
+pub async fn run_mcp_uds_proxy(
+    sock_path: &Path,
+    workspaces: &[PathBuf],
+    primary_workspace: Option<&Path>,
+) -> Result<()> {
+    let (mut uds_lines, mut write_half) =
+        connect_and_register_uds(sock_path, workspaces, primary_workspace).await?;
     let mut stdin_lines = BufReader::new(tokio::io::stdin()).lines();
     let mut stdout = tokio::io::stdout();
 
-    let c2s = async {
-        while let Some(line) = stdin_lines.next_line().await? {
-            if line.trim().is_empty() {
-                continue;
+    while let Some(raw_line) = stdin_lines.next_line().await? {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let expects_response = serde_json::from_str::<Value>(trimmed)
+            .map(|v| v.get("id").is_some())
+            .unwrap_or(true);
+
+        let mut sent = false;
+        let mut resp_line_out: Option<String> = None;
+
+        for attempt in 0..=1 {
+            let write_res = async {
+                write_half.write_all(trimmed.as_bytes()).await?;
+                write_half.write_all(b"\n").await?;
+                write_half.flush().await?;
+                Ok::<(), std::io::Error>(())
             }
-            write_half.write_all(line.as_bytes()).await?;
-            write_half.write_all(b"\n").await?;
-            write_half.flush().await?;
-        }
-        let _ = write_half.shutdown().await;
-        Ok::<(), anyhow::Error>(())
-    };
+            .await;
 
-    let s2c = async {
-        while let Some(line) = uds_lines.next_line().await? {
-            stdout.write_all(line.as_bytes()).await?;
-            stdout.write_all(b"\n").await?;
-            stdout.flush().await?;
-        }
-        Ok::<(), anyhow::Error>(())
-    };
+            let exchange_ok = match write_res {
+                Ok(()) if !expects_response => {
+                    sent = true;
+                    true
+                }
+                Ok(()) => match uds_lines.next_line().await {
+                    Ok(Some(line)) => {
+                        sent = true;
+                        resp_line_out = Some(line);
+                        true
+                    }
+                    Ok(None) | Err(_) => false,
+                },
+                Err(_) => false,
+            };
 
-    tokio::select! {
-        res = c2s => res,
-        res = s2c => res,
+            if exchange_ok {
+                break;
+            }
+            if attempt == 1 {
+                bail!(
+                    "shared ane-sidecar daemon at {} disconnected and could not be reached",
+                    sock_path.display()
+                );
+            }
+
+            warn!(
+                socket = %sock_path.display(),
+                "shared daemon disconnected; attempting reconnect"
+            );
+            let mut reconnected = None;
+            for retry in 0..15u64 {
+                let delay_ms = (100 + retry * 150).min(500);
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                if let Ok(pair) =
+                    connect_and_register_uds(sock_path, workspaces, primary_workspace).await
+                {
+                    reconnected = Some(pair);
+                    break;
+                }
+            }
+            match reconnected {
+                Some((new_r, new_w)) => {
+                    uds_lines = new_r;
+                    write_half = new_w;
+                    info!(socket = %sock_path.display(), "reconnected to shared daemon");
+                }
+                None => {
+                    bail!(
+                        "shared ane-sidecar daemon at {} disconnected and did not come back",
+                        sock_path.display()
+                    );
+                }
+            }
+        }
+
+        if sent {
+            if let Some(resp_line) = resp_line_out {
+                stdout.write_all(resp_line.as_bytes()).await?;
+                stdout.write_all(b"\n").await?;
+                stdout.flush().await?;
+            }
+        }
     }
+
+    let _ = write_half.shutdown().await;
+    Ok(())
 }
 
 /// Run the MCP server loop over `stdin` / `stdout` using newline-delimited JSON-RPC 2.0.
@@ -804,6 +993,7 @@ async fn handle_tools_call(
         .cloned()
         .unwrap_or_else(|| json!({}));
 
+    let call_start = Instant::now();
     let result = match tool_name {
         "ane_search" => match call_ane_search(&args, state, default_workspace).await {
             Ok(val) => val,
@@ -847,6 +1037,11 @@ async fn handle_tools_call(
         "ane_audit" => call_ane_audit(state).await,
         other => mcp_tool_error(format!("unknown tool: {other}")),
     };
+    if tool_name != "ane_rerank" {
+        state
+            .stats
+            .record_mcp(call_start.elapsed().as_micros() as u64);
+    }
 
     jsonrpc_ok(id, result)
 }
@@ -966,10 +1161,13 @@ async fn call_ane_search(
         None
     };
 
+    let state_for_task = Arc::clone(state);
     let workspace_for_task = workspace.clone();
     let query_for_task = query.clone();
     let outcome = tokio::task::spawn_blocking(move || -> Result<Value> {
-        let store = IndexStore::open_for_workspace(&workspace_for_task)?;
+        let store = state_for_task.get_or_open_index_store(&workspace_for_task)?;
+        let indexing_in_progress = state_for_task.is_workspace_indexing(&workspace_for_task);
+        let indexed_chunks = store.stats().map(|s| s.total_chunks).unwrap_or(0);
         let opts = SearchOptions { top_k, use_rerank };
         let hits = store.search_filtered(
             &query_for_task,
@@ -979,12 +1177,19 @@ async fn call_ane_search(
             &filters,
             Some(&workspace_for_task),
         )?;
-        Ok(json!({
+        let mut resp = json!({
             "query": query_for_task,
             "path": workspace_for_task.display().to_string(),
             "count": hits.len(),
+            "indexing_in_progress": indexing_in_progress,
+            "indexed_chunks": indexed_chunks,
             "hits": hits
-        }))
+        });
+        if indexing_in_progress && indexed_chunks == 0 {
+            resp["notice"] =
+                json!("Background indexing is still running for this workspace; retry shortly.");
+        }
+        Ok(resp)
     })
     .await;
 
@@ -1037,30 +1242,42 @@ async fn call_ane_pack_context(
         None
     };
 
+    let state_for_task = Arc::clone(state);
     let mem_db_path = state.memory_db_path.clone();
     let mem_scopes = resolve_recall_scopes(None, state, Some(&workspace));
     let workspace_for_task = workspace.clone();
     let query_for_task = query.clone();
     let outcome = tokio::task::spawn_blocking(move || -> Result<Value> {
-        let store = IndexStore::open_for_workspace(&workspace_for_task)?;
+        let store = state_for_task.get_or_open_index_store(&workspace_for_task)?;
+        let indexing_in_progress = state_for_task.is_workspace_indexing(&workspace_for_task);
+        let indexed_chunks = store.stats().map(|s| s.total_chunks).unwrap_or(0);
+        store.check_model_compatibility(&embedder)?;
+        let emb_res = embedder.embed_query(&query_for_task)?;
+        state_for_task.stats.total_tokens_embedded.fetch_add(
+            emb_res.token_count as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let query_vec = emb_res.embedding;
         let opts = SearchOptions {
             top_k: 24,
             use_rerank,
         };
-        let hits = store.search_filtered(
+        let hits = store.search_with_query_vec_filtered(
             &query_for_task,
-            &embedder,
+            &query_vec,
             reranker.as_deref(),
             &opts,
             &filters,
             Some(&workspace_for_task),
         )?;
         let memories = if include_memories && mem_db_path.is_file() {
-            MemoryStore::open(&mem_db_path)
+            state_for_task
+                .get_or_open_memory_store()
                 .and_then(|ms| {
-                    ms.recall(
+                    ms.ensure_model_aligned(&embedder)?;
+                    ms.recall_with_vector(
                         &query_for_task,
-                        &embedder,
+                        &query_vec,
                         reranker.as_deref(),
                         &RecallOptions {
                             scopes: mem_scopes,
@@ -1082,7 +1299,14 @@ async fn call_ane_pack_context(
             memories,
             max_tokens,
         );
-        Ok(serde_json::to_value(packed)?)
+        let mut val = serde_json::to_value(packed)?;
+        val["indexing_in_progress"] = json!(indexing_in_progress);
+        val["indexed_chunks"] = json!(indexed_chunks);
+        if indexing_in_progress && indexed_chunks == 0 {
+            val["notice"] =
+                json!("Background indexing is still running for this workspace; retry shortly.");
+        }
+        Ok(val)
     })
     .await;
 
@@ -1120,22 +1344,47 @@ async fn call_ane_remember(
     let Some(embedder) = state.embedder.clone() else {
         return Ok(mcp_tool_error("no embedding model is loaded"));
     };
-    let mem_db_path = state.memory_db_path.clone();
+    let state_for_task = Arc::clone(state);
     let outcome = tokio::task::spawn_blocking(move || -> Result<Value> {
-        let store = MemoryStore::open(&mem_db_path)?;
-        let (record, created) = store.remember(
-            &content,
-            &embedder,
+        let store = state_for_task.get_or_open_memory_store()?;
+        store.ensure_model_aligned(&embedder)?;
+        let emb_res = embedder.embed_one(content.trim())?;
+        state_for_task.stats.total_tokens_embedded.fetch_add(
+            emb_res.token_count as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let (record, created) = store.remember_with_vector(
+            content.trim(),
+            &emb_res.embedding,
             &RememberOptions {
                 scope,
                 tags,
                 source,
             },
         )?;
-        Ok(json!({
+        let near_duplicate = if created {
+            store
+                .find_near_duplicate_in_scope(&record.scope, &emb_res.embedding, record.id, 0.94)
+                .ok()
+                .flatten()
+                .map(|(dup, sim)| {
+                    json!({
+                        "id": dup.id,
+                        "similarity": sim,
+                        "content": dup.content
+                    })
+                })
+        } else {
+            None
+        };
+        let mut resp = json!({
             "created": created,
             "memory": record
-        }))
+        });
+        if let Some(dup) = near_duplicate {
+            resp["near_duplicate"] = dup;
+        }
+        Ok(resp)
     })
     .await;
 
@@ -1184,9 +1433,9 @@ async fn call_ane_recall(
     } else {
         None
     };
-    let mem_db_path = state.memory_db_path.clone();
+    let state_for_task = Arc::clone(state);
     let outcome = tokio::task::spawn_blocking(move || -> Result<Value> {
-        let store = MemoryStore::open(&mem_db_path)?;
+        let store = state_for_task.get_or_open_memory_store()?;
         let hits = store.recall(
             &query,
             &embedder,
@@ -1239,9 +1488,9 @@ async fn call_ane_forget(
             .and_then(Value::as_bool)
             .unwrap_or(false),
     };
-    let mem_db_path = state.memory_db_path.clone();
+    let state_for_task = Arc::clone(state);
     let outcome = tokio::task::spawn_blocking(move || -> Result<Value> {
-        let store = MemoryStore::open(&mem_db_path)?;
+        let store = state_for_task.get_or_open_memory_store()?;
         let deleted = store.forget(&filter)?;
         Ok(json!({ "deleted": deleted }))
     })
@@ -1325,6 +1574,7 @@ async fn call_ane_find_similar(
         .ok()
         .map(|p| p.display().to_string().replace('\\', "/"));
 
+    let state_for_task = Arc::clone(state);
     let workspace_for_task = workspace.clone();
     let outcome = tokio::task::spawn_blocking(move || -> Result<Value> {
         let text = std::fs::read_to_string(&canon_file)?;
@@ -1333,8 +1583,13 @@ async fn call_ane_find_similar(
         let s_idx = start_line.saturating_sub(1).min(lines.len() - 1);
         let e_idx = end_line.min(lines.len());
         let snippet = lines[s_idx..e_idx].join("\n");
-        let query_vec = embedder.embed_one(&snippet)?.embedding;
-        let store = IndexStore::open_for_workspace(&workspace_for_task)?;
+        let emb_res = embedder.embed_one(&snippet)?;
+        state_for_task.stats.total_tokens_embedded.fetch_add(
+            emb_res.token_count as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
+        let query_vec = emb_res.embedding;
+        let store = state_for_task.get_or_open_index_store(&workspace_for_task)?;
         let hits = store.find_similar_by_vector(
             &query_vec,
             top_k,
@@ -1434,10 +1689,11 @@ async fn call_ane_index_path(
         return Ok(mcp_tool_error("no embedding model is loaded"));
     };
 
+    let state_for_task = Arc::clone(state);
     let root_for_task = root.clone();
 
     let outcome = tokio::task::spawn_blocking(move || -> Result<Value> {
-        let store = IndexStore::open_for_workspace(&root_for_task)?;
+        let store = state_for_task.get_or_open_index_store(&root_for_task)?;
         let stats = store.index_workspace(&root_for_task, &embedder)?;
         Ok(json!({
             "path": root_for_task.display().to_string(),
@@ -1573,13 +1829,14 @@ async fn call_ane_status(state: &Arc<AppState>, default_workspace: Option<&Path>
     let workspace = default_workspace
         .map(Path::to_path_buf)
         .or_else(|| state.default_workspace.clone());
+    let index_state = Arc::clone(state);
     let index_stats = match workspace.clone() {
         Some(ws) => tokio::task::spawn_blocking(move || -> Option<Value> {
             let db_path = default_db_path_for_workspace(&ws);
             if !db_path.exists() {
                 return None;
             }
-            let store = IndexStore::open(&db_path).ok()?;
+            let store = index_state.get_or_open_index_store(&ws).ok()?;
             let stats = store.stats().ok()?;
             serde_json::to_value(stats).ok()
         })
@@ -1598,12 +1855,20 @@ async fn call_ane_status(state: &Arc<AppState>, default_workspace: Option<&Path>
         .into_iter()
         .map(|p| p.display().to_string())
         .collect();
+    let indexing_workspaces: Vec<String> = state
+        .indexing_workspaces_snapshot()
+        .into_iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let http_url = state.bound_http_addr().map(|a| format!("http://{a}"));
+    let dashboard_url = http_url.as_ref().map(|u| format!("{u}/dashboard"));
+    let mem_state = Arc::clone(state);
     let mem_db_path = state.memory_db_path.clone();
     let memory_stats = tokio::task::spawn_blocking(move || -> Option<Value> {
         if !mem_db_path.is_file() {
             return None;
         }
-        let store = MemoryStore::open(&mem_db_path).ok()?;
+        let store = mem_state.get_or_open_memory_store().ok()?;
         let stats = store.stats().ok()?;
         Some(json!({
             "db_path": mem_db_path.display().to_string(),
@@ -1617,6 +1882,8 @@ async fn call_ane_status(state: &Arc<AppState>, default_workspace: Option<&Path>
         "device": "Apple Neural Engine",
         "compute_target": state.compute_target_name(),
         "uptime_secs": state.uptime_secs(),
+        "http_url": http_url,
+        "dashboard_url": dashboard_url,
         "models": {
             "embedder": state.embedder.as_ref().map(|m| json!({
                 "name": m.manifest().name,
@@ -1641,6 +1908,7 @@ async fn call_ane_status(state: &Arc<AppState>, default_workspace: Option<&Path>
         "workspace": workspace.map(|p| p.display().to_string()),
         "allowed_roots": allowed_roots,
         "watched_workspaces": watched_workspaces,
+        "indexing_workspaces": indexing_workspaces,
         "index_stats": index_stats,
         "memory_stats": memory_stats
     });
@@ -1861,5 +2129,67 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&allowed);
+    }
+
+    #[tokio::test]
+    async fn cached_index_store_and_status_dashboard_url() {
+        let ws = std::env::temp_dir().join(format!("ane-mcp-cache-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ws);
+        std::fs::create_dir_all(&ws).unwrap();
+        let state = Arc::new(AppState::new(None, None, Some(ws.clone())));
+        let addr: std::net::SocketAddr = "127.0.0.1:9123".parse().unwrap();
+        state.set_bound_http_addr(addr);
+
+        let s1 = state.get_or_open_index_store(&ws).unwrap();
+        let s2 = state.get_or_open_index_store(&ws).unwrap();
+        assert!(
+            Arc::ptr_eq(&s1, &s2),
+            "IndexStore must be cached per workspace"
+        );
+
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": { "name": "ane_status", "arguments": {} }
+        });
+        let resp = handle_jsonrpc_message(req, &state).await.unwrap();
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
+        let status: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(status["http_url"], "http://127.0.0.1:9123");
+        assert_eq!(status["dashboard_url"], "http://127.0.0.1:9123/dashboard");
+        assert_eq!(state.stats.snapshot().mcp_requests, 1);
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn daemon_metadata_roundtrip_and_guard_cleanup() {
+        let base = std::env::temp_dir().join(format!("ane-daemon-meta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let sock = base.join("daemon.sock");
+        let (listener, guard) = bind_daemon_socket(&sock).await.unwrap();
+        let meta = DaemonMetadata {
+            pid: std::process::id(),
+            socket: sock.display().to_string(),
+            http_addr: "127.0.0.1:8765".to_string(),
+            dashboard_url: "http://127.0.0.1:8765/dashboard".to_string(),
+            embed_model: Some("bge-small-en-v1.5-ane4d".to_string()),
+            rerank_model: None,
+            started_at_unix: 1_700_000_000,
+        };
+        let meta_path = write_daemon_metadata(&sock, &meta).unwrap();
+        assert!(meta_path.is_file());
+        let loaded = read_daemon_metadata(&sock).unwrap();
+        assert_eq!(loaded.pid, meta.pid);
+        assert_eq!(loaded.dashboard_url, meta.dashboard_url);
+
+        drop(listener);
+        drop(guard);
+        assert!(!sock.exists());
+        assert!(!meta_path.exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

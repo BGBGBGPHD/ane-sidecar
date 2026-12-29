@@ -235,7 +235,7 @@ Homebrew formula: [`packaging/homebrew/ane-sidecar.rb`](packaging/homebrew/ane-s
 
 ### Shared daemon and thin MCP proxy
 
-By default, `ane-sidecar mcp` runs as a thin stdio proxy over an owner-only (`0600`) Unix domain socket at `~/.ane-sidecar/daemon.sock` (override with `--daemon-sock <path>` or `ANE_SIDECAR_DAEMON_SOCK`). When no daemon is listening, the proxy spawns one in the background with automatic port fallback. Multiple IDE windows and agent sessions share a single loaded CoreML model, micro-batcher, and per-workspace file watcher registered via `ane/register_workspace` (exposed on the Unix socket only). Pass `--standalone` (or set `ANE_SIDECAR_MCP_STANDALONE=1`) to run an isolated in-process MCP stdio server instead.
+By default, `ane-sidecar mcp` runs as a thin stdio proxy over an owner-only (`0600`) Unix domain socket at `~/.ane-sidecar/daemon.sock` (override with `--daemon-sock <path>` or `ANE_SIDECAR_DAEMON_SOCK`). When no daemon is listening, the proxy spawns one in the background under a cross-process lock (`daemon.lock`) with automatic port fallback, writes owner-only metadata to `daemon.json`, and reconnects automatically if the daemon restarts. Multiple IDE windows and agent sessions share a single loaded CoreML model, cached `IndexStore` and `MemoryStore` instances, micro-batcher, and per-workspace file watchers registered via `ane/register_workspace` (exposed on the Unix socket only). Use `ane-sidecar daemon status`, `stop`, or `restart` to manage the background process, `ane-sidecar register-workspace <dir>` from hooks (zero Python), or `--standalone` (`ANE_SIDECAR_MCP_STANDALONE=1`) for an isolated in-process MCP stdio server.
 
 ### Using ane-sidecar in an agent harness
 

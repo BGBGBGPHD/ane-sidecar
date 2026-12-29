@@ -10,6 +10,7 @@ const {
   registerWorkspace,
   callMcpTool,
   formatStatusBar,
+  resolveDashboardUrl,
 } = require("./udsClient");
 
 function getConfig() {
@@ -26,6 +27,21 @@ function getConfig() {
 function primaryWorkspacePath() {
   const folders = vscode.workspace.workspaceFolders;
   return folders && folders.length > 0 ? folders[0].uri.fsPath : undefined;
+}
+
+/**
+ * Resolve the workspace folder containing `editor`, falling back to the primary folder.
+ * @param {vscode.TextEditor | undefined} editor
+ * @returns {string | undefined}
+ */
+function workspacePathForEditor(editor) {
+  if (editor && editor.document && editor.document.uri) {
+    const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
+    if (folder) {
+      return folder.uri.fsPath;
+    }
+  }
+  return primaryWorkspacePath();
 }
 
 /**
@@ -52,6 +68,8 @@ async function openHit(workspacePath, hit) {
 function activate(context) {
   const output = vscode.window.createOutputChannel("ANE-Sidecar");
   const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+  /** @type {Record<string, any> | null} */
+  let lastStatus = null;
   statusBar.command = "aneSidecar.quickMenu";
   statusBar.text = "$(cpu) ANE ...";
   statusBar.show();
@@ -87,12 +105,20 @@ function activate(context) {
     try {
       const cfg = getConfig();
       if (!(await isDaemonAlive(cfg.socketPath))) {
+        lastStatus = null;
         const offline = formatStatusBar(null);
         statusBar.text = offline.text;
         statusBar.tooltip = offline.tooltip;
         return;
       }
-      const status = await callMcpTool(cfg.socketPath, "ane_status", {}, primaryWorkspacePath());
+      const status = await callMcpTool(
+        cfg.socketPath,
+        "ane_status",
+        {},
+        undefined,
+        { register: false },
+      );
+      lastStatus = status;
       const formatted = formatStatusBar(status);
       statusBar.text = formatted.text;
       statusBar.tooltip = formatted.tooltip;
@@ -143,7 +169,7 @@ function activate(context) {
 
     vscode.commands.registerCommand("aneSidecar.semanticSearch", () =>
       withErrors("semanticSearch", async () => {
-        const ws = primaryWorkspacePath();
+        const ws = workspacePathForEditor(vscode.window.activeTextEditor);
         if (!ws) {
           throw new Error("Open a workspace folder first.");
         }
@@ -177,7 +203,7 @@ function activate(context) {
 
     vscode.commands.registerCommand("aneSidecar.packContext", () =>
       withErrors("packContext", async () => {
-        const ws = primaryWorkspacePath();
+        const ws = workspacePathForEditor(vscode.window.activeTextEditor);
         if (!ws) {
           throw new Error("Open a workspace folder first.");
         }
@@ -204,7 +230,7 @@ function activate(context) {
     vscode.commands.registerCommand("aneSidecar.findSimilar", () =>
       withErrors("findSimilar", async () => {
         const editor = vscode.window.activeTextEditor;
-        const ws = primaryWorkspacePath();
+        const ws = workspacePathForEditor(editor);
         if (!editor || !ws) {
           throw new Error("Open a file inside a workspace and select lines first.");
         }
@@ -253,7 +279,12 @@ function activate(context) {
           return;
         }
         const sock = await readySocket();
-        const res = await callMcpTool(sock, "ane_recall", { query, top_k: 8 }, primaryWorkspacePath());
+        const res = await callMcpTool(
+          sock,
+          "ane_recall",
+          { query, top_k: 8 },
+          workspacePathForEditor(vscode.window.activeTextEditor),
+        );
         const items = Array.isArray(res && res.memories) ? res.memories : [];
         if (items.length === 0) {
           vscode.window.showInformationMessage("No matching memories.");
@@ -286,7 +317,7 @@ function activate(context) {
           sock,
           "ane_remember",
           { content, source: "vscode" },
-          primaryWorkspacePath(),
+          workspacePathForEditor(editor),
         );
         const created = res && res.created ? "Saved" : "Updated";
         vscode.window.showInformationMessage(`${created} shared memory #${res && res.memory && res.memory.id}.`);
@@ -296,7 +327,8 @@ function activate(context) {
 
     vscode.commands.registerCommand("aneSidecar.openDashboard", async () => {
       const cfg = getConfig();
-      await vscode.env.openExternal(vscode.Uri.parse(cfg.dashboardUrl));
+      const targetUrl = resolveDashboardUrl(lastStatus, cfg.dashboardUrl);
+      await vscode.env.openExternal(vscode.Uri.parse(targetUrl));
     }),
 
     vscode.commands.registerCommand("aneSidecar.showAudit", () =>

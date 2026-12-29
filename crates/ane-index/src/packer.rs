@@ -226,8 +226,13 @@ pub fn pack_context(
 }
 
 fn hydrate_span_from_disk(workspace_root: &Path, span: &RawSpan) -> Option<String> {
-    let full = workspace_root.join(&span.file_path);
-    let text = fs::read_to_string(full).ok()?;
+    let canon_root = fs::canonicalize(workspace_root).ok()?;
+    let full = canon_root.join(&span.file_path);
+    let canon_file = fs::canonicalize(&full).ok()?;
+    if !canon_file.starts_with(&canon_root) {
+        return None;
+    }
+    let text = fs::read_to_string(canon_file).ok()?;
     let lines: Vec<&str> = text.lines().collect();
     if lines.is_empty() {
         return None;
@@ -240,29 +245,44 @@ fn hydrate_span_from_disk(workspace_root: &Path, span: &RawSpan) -> Option<Strin
     Some(lines[start_idx..end_idx].join("\n"))
 }
 
+const TRUNCATED_LINE_MARKER: &str = "\n// ... (truncated)";
+const TRUNCATED_INLINE_MARKER: &str = " ... (truncated)";
+
 fn clip_to_tokens(content: &str, max_tokens: usize) -> String {
     if max_tokens == 0 {
         return String::new();
     }
     let mut out = String::new();
     let mut used = 0usize;
+    let mut truncated = false;
+    let marker_tokens = estimate_tokens(TRUNCATED_LINE_MARKER) + 1;
+    let line_budget = max_tokens.saturating_sub(marker_tokens);
+
     for line in content.lines() {
         let tok = estimate_tokens(line) + 1;
-        if !out.is_empty() && used + tok > max_tokens {
+        if !out.is_empty() && used + tok > line_budget {
+            truncated = true;
             break;
         }
         if !out.is_empty() {
             out.push('\n');
         }
-        if used + tok > max_tokens {
-            // Single very long line: clip by char count.
-            let max_chars = max_tokens.saturating_mul(3);
+        if used + tok > line_budget {
+            let inline_marker_tok = estimate_tokens(TRUNCATED_INLINE_MARKER);
+            let avail_tokens = max_tokens.saturating_sub(inline_marker_tok);
+            let max_chars = avail_tokens.saturating_mul(3);
             let partial: String = line.chars().take(max_chars).collect();
             out.push_str(&partial);
-            break;
+            if avail_tokens > 0 && line.chars().count() > max_chars {
+                out.push_str(TRUNCATED_INLINE_MARKER);
+            }
+            return out;
         }
         out.push_str(line);
         used += tok;
+    }
+    if truncated && used + marker_tokens <= max_tokens {
+        out.push_str(TRUNCATED_LINE_MARKER);
     }
     out
 }
@@ -340,5 +360,48 @@ mod tests {
         assert!(packed.spans[0].content.contains("let line_7 = 7;"));
         assert!(packed.packed_markdown.contains("lib.rs:2–12"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hydrate_span_rejects_symlink_outside_workspace() {
+        let base = std::env::temp_dir().join(format!("ane-pack-sym-{}", std::process::id()));
+        let ws = base.join("ws");
+        let outside = base.join("outside");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let secret = outside.join("secret.txt");
+        fs::write(&secret, "TOP_SECRET_LINE").unwrap();
+        std::os::unix::fs::symlink(&secret, ws.join("escape.rs")).unwrap();
+
+        let span = RawSpan {
+            file_path: "escape.rs".to_string(),
+            start_line: 1,
+            end_line: 1,
+            language: "rust".to_string(),
+            score: 0.9,
+            snippets: vec!["fallback".to_string()],
+        };
+        assert!(hydrate_span_from_disk(&ws, &span).is_none());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn clip_to_tokens_appends_truncation_marker() {
+        let long: String = (1..=60)
+            .map(|i| format!("let variable_{i} = \"value_{i}\";"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let clipped = clip_to_tokens(&long, 40);
+        assert!(
+            clipped.contains("(truncated)"),
+            "expected truncation marker in: {clipped}"
+        );
+        assert!(
+            estimate_tokens(&clipped) <= 40,
+            "exceeded token cap: {}",
+            estimate_tokens(&clipped)
+        );
     }
 }
