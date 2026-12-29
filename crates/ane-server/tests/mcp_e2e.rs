@@ -263,3 +263,123 @@ async fn mcp_workspace_sandbox_enforced_for_search_and_index() {
 
     let _ = std::fs::remove_dir_all(&allowed);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn uds_daemon_permissions_stale_cleanup_and_session_isolation() {
+    use std::os::unix::fs::PermissionsExt;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixStream;
+
+    let base = std::env::temp_dir().join(format!("ane-uds-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let ws_a = base.join("ws_a");
+    let ws_b = base.join("ws_b");
+    std::fs::create_dir_all(&ws_a).unwrap();
+    std::fs::create_dir_all(&ws_b).unwrap();
+    let sock_path = base.join("daemon.sock");
+
+    // Pre-create a stale regular file to verify bind_daemon_socket replaces it cleanly.
+    std::fs::write(&sock_path, b"stale").unwrap();
+
+    let (listener, guard) = ane_server::bind_daemon_socket(&sock_path)
+        .await
+        .expect("bind_daemon_socket should succeed after stale cleanup");
+    let mode = std::fs::metadata(&sock_path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "daemon socket must be owner-only 0600");
+
+    let state = Arc::new(AppState::new(None, None, None));
+
+    // HTTP JSON-RPC path must NEVER expose ane/register_workspace.
+    let http_resp = handle_jsonrpc_message(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "ane/register_workspace",
+            "params": { "path": ws_a.display().to_string(), "watch": false, "set_default": true }
+        }),
+        &state,
+    )
+    .await
+    .expect("unknown HTTP method must return error");
+    assert_eq!(http_resp["error"]["code"], -32601);
+
+    let srv_state = Arc::clone(&state);
+    let server_task = tokio::spawn(async move {
+        ane_server::serve_mcp_uds(listener, srv_state).await;
+    });
+
+    async fn send_recv(stream: &mut UnixStream, msg: &Value) -> Value {
+        let mut line = serde_json::to_string(msg).unwrap();
+        line.push('\n');
+        stream.write_all(line.as_bytes()).await.unwrap();
+        stream.flush().await.unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut out = String::new();
+        reader.read_line(&mut out).await.unwrap();
+        serde_json::from_str(&out).expect("valid JSON-RPC response line")
+    }
+
+    let mut client_a = UnixStream::connect(&sock_path).await.unwrap();
+    let mut client_b = UnixStream::connect(&sock_path).await.unwrap();
+
+    let reg_a = send_recv(
+        &mut client_a,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "ane/register_workspace",
+            "params": { "path": ws_a.display().to_string(), "watch": true, "set_default": true }
+        }),
+    )
+    .await;
+    let reg_b = send_recv(
+        &mut client_b,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "ane/register_workspace",
+            "params": { "path": ws_b.display().to_string(), "watch": true, "set_default": true }
+        }),
+    )
+    .await;
+
+    let canon_a = std::fs::canonicalize(&ws_a).unwrap().display().to_string();
+    let canon_b = std::fs::canonicalize(&ws_b).unwrap().display().to_string();
+    assert_eq!(reg_a["result"]["workspace"], canon_a);
+    assert_eq!(reg_b["result"]["workspace"], canon_b);
+
+    let status_a = send_recv(
+        &mut client_a,
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "ane_status", "arguments": {} } }),
+    )
+    .await;
+    let status_b = send_recv(
+        &mut client_b,
+        &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "ane_status", "arguments": {} } }),
+    )
+    .await;
+
+    let parsed_a: Value =
+        serde_json::from_str(status_a["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let parsed_b: Value =
+        serde_json::from_str(status_b["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+
+    assert_eq!(parsed_a["workspace"], canon_a);
+    assert_eq!(parsed_b["workspace"], canon_b);
+    let roots_a: Vec<&str> = parsed_a["allowed_roots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(roots_a.contains(&canon_a.as_str()));
+    assert!(roots_a.contains(&canon_b.as_str()));
+
+    drop(client_a);
+    drop(client_b);
+    server_task.abort();
+    drop(guard);
+    assert!(!sock_path.exists(), "SocketFileGuard must remove socket");
+    let _ = std::fs::remove_dir_all(&base);
+}

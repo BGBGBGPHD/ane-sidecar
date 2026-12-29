@@ -4,7 +4,8 @@ pub mod batcher;
 pub mod mcp;
 pub mod openai;
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,9 +19,14 @@ use ane_coreml::{
     QosClass,
 };
 use ane_engine::{AneEmbedder, AneReranker, StatefulAneEmbedder};
+use ane_index::{spawn_watcher, IndexStore, WatcherHandle};
 
 pub use batcher::{BatcherConfig, BatcherStatsSnapshot, EmbedBatcher};
-pub use mcp::{handle_jsonrpc_message, run_mcp_stdio};
+pub use mcp::{
+    bind_daemon_socket, default_daemon_socket_path, handle_jsonrpc_message,
+    handle_jsonrpc_message_with_workspace, run_mcp_stdio, run_mcp_uds_proxy, serve_mcp_uds,
+    SocketFileGuard,
+};
 pub use openai::{build_router, serve_http};
 
 const POWER_NONE_BITS: u64 = f64::NAN.to_bits();
@@ -109,7 +115,8 @@ pub struct AppState {
     pub reranker: Option<Arc<AneReranker>>,
     pub batcher: Option<EmbedBatcher>,
     pub default_workspace: Option<PathBuf>,
-    pub allowed_roots: Vec<PathBuf>,
+    pub allowed_roots: std::sync::RwLock<Vec<PathBuf>>,
+    watched_workspaces: std::sync::Mutex<HashMap<PathBuf, WatcherHandle>>,
     pub http_mcp_enabled: bool,
     pub auth_token: Option<String>,
     pub stats: Arc<ServerStats>,
@@ -144,7 +151,8 @@ impl AppState {
             reranker,
             batcher,
             default_workspace,
-            allowed_roots,
+            allowed_roots: std::sync::RwLock::new(allowed_roots),
+            watched_workspaces: std::sync::Mutex::new(HashMap::new()),
             http_mcp_enabled: false,
             auth_token: None,
             stats: Arc::new(ServerStats::new()),
@@ -192,7 +200,7 @@ impl AppState {
     ///
     /// Each existing root is canonicalized and deduplicated. If `default_workspace`
     /// is set and exists, its canonical path is always included as well.
-    pub fn with_allowed_roots(mut self, roots: Vec<PathBuf>) -> Self {
+    pub fn with_allowed_roots(self, roots: Vec<PathBuf>) -> Self {
         let mut canonical_roots: Vec<PathBuf> = Vec::new();
         for root in roots {
             if let Ok(canon) = std::fs::canonicalize(&root) {
@@ -208,8 +216,126 @@ impl AppState {
                 }
             }
         }
-        self.allowed_roots = canonical_roots;
+        if let Ok(mut guard) = self.allowed_roots.write() {
+            *guard = canonical_roots;
+        }
         self
+    }
+
+    /// Canonicalize and add `root` to the sandboxed `allowed_roots` list if not already present.
+    pub fn add_allowed_root(&self, root: &Path) -> std::result::Result<PathBuf, String> {
+        let canonical = std::fs::canonicalize(root).map_err(|err| {
+            format!(
+                "workspace path '{}' does not exist or is unreadable: {err}",
+                root.display()
+            )
+        })?;
+        if !canonical.is_dir() {
+            return Err(format!(
+                "workspace path '{}' is not a directory",
+                canonical.display()
+            ));
+        }
+        let mut guard = self
+            .allowed_roots
+            .write()
+            .map_err(|_| "allowed_roots lock poisoned".to_string())?;
+        if !guard.contains(&canonical) {
+            guard.push(canonical.clone());
+        }
+        Ok(canonical)
+    }
+
+    /// Return a cloned snapshot of currently allowed canonical workspace roots.
+    pub fn allowed_roots_snapshot(&self) -> Vec<PathBuf> {
+        self.allowed_roots
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    /// Return a sorted list of canonical workspace paths currently watched by this daemon.
+    pub fn watched_workspaces_snapshot(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = self
+            .watched_workspaces
+            .lock()
+            .map(|g| g.keys().cloned().collect())
+            .unwrap_or_default();
+        out.sort();
+        out
+    }
+
+    /// Track an already-started filesystem watcher handle for the lifetime of this server.
+    pub fn track_watcher(&self, root: PathBuf, handle: WatcherHandle) {
+        let canon = std::fs::canonicalize(&root).unwrap_or(root);
+        if let Ok(mut guard) = self.watched_workspaces.lock() {
+            guard.insert(canon, handle);
+        }
+    }
+
+    /// Register a workspace root in the shared daemon: adds it to `allowed_roots` and, when
+    /// `watch` is `true` and an embedder is loaded, starts a debounced filesystem watcher plus
+    /// non-blocking background initial indexing if not already watched.
+    pub fn register_workspace(
+        &self,
+        path: &Path,
+        watch: bool,
+    ) -> std::result::Result<PathBuf, String> {
+        let canonical = self.add_allowed_root(path)?;
+        if !watch {
+            return Ok(canonical);
+        }
+        let Some(embedder) = self.embedder.clone() else {
+            return Ok(canonical);
+        };
+
+        let mut guard = self
+            .watched_workspaces
+            .lock()
+            .map_err(|_| "watched_workspaces lock poisoned".to_string())?;
+        if guard.contains_key(&canonical) {
+            return Ok(canonical);
+        }
+
+        let store = Arc::new(IndexStore::open_for_workspace(&canonical).map_err(|err| {
+            format!(
+                "failed to open index for workspace '{}': {err}",
+                canonical.display()
+            )
+        })?);
+        let handle = spawn_watcher(canonical.clone(), Arc::clone(&store), Arc::clone(&embedder))
+            .map_err(|err| {
+                format!(
+                    "failed to start watcher for workspace '{}': {err}",
+                    canonical.display()
+                )
+            })?;
+        guard.insert(canonical.clone(), handle);
+        drop(guard);
+
+        let ws_for_task = canonical.clone();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn_blocking(
+                move || match store.index_workspace(&ws_for_task, &embedder) {
+                    Ok(stats) => {
+                        tracing::info!(
+                            workspace = %ws_for_task.display(),
+                            stats = ?stats,
+                            "background workspace index complete"
+                        );
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            workspace = %ws_for_task.display(),
+                            error = %err,
+                            "background workspace index failed"
+                        );
+                    }
+                },
+            );
+        }
+
+        Ok(canonical)
     }
 
     /// Resolve and validate a requested workspace path against `self.allowed_roots`.
@@ -217,14 +343,28 @@ impl AppState {
         &self,
         requested: Option<&str>,
     ) -> std::result::Result<PathBuf, String> {
+        self.resolve_allowed_workspace_with_default(requested, None)
+    }
+
+    /// Resolve and validate a requested workspace path against `self.allowed_roots`, falling back
+    /// to `session_default` (for per-connection MCP sessions) and then `self.default_workspace`.
+    pub fn resolve_allowed_workspace_with_default(
+        &self,
+        requested: Option<&str>,
+        session_default: Option<&Path>,
+    ) -> std::result::Result<PathBuf, String> {
         let target = match requested.map(str::trim).filter(|s| !s.is_empty()) {
             Some(path) => PathBuf::from(path),
-            None => self.default_workspace.clone().ok_or_else(|| {
-                "no workspace path provided and no default workspace configured (pass 'path' or start with --watch <dir>)".to_string()
-            })?,
+            None => session_default
+                .map(Path::to_path_buf)
+                .or_else(|| self.default_workspace.clone())
+                .ok_or_else(|| {
+                    "no workspace path provided and no default workspace configured (pass 'path' or start with --watch <dir>)".to_string()
+                })?,
         };
 
-        if self.allowed_roots.is_empty() {
+        let roots = self.allowed_roots_snapshot();
+        if roots.is_empty() {
             return Err(
                 "no allowed workspace roots configured; restart the server with --watch <dir> or --allow-root <dir>".to_string(),
             );
@@ -237,11 +377,7 @@ impl AppState {
             )
         })?;
 
-        if self
-            .allowed_roots
-            .iter()
-            .any(|root| canonical.starts_with(root))
-        {
+        if roots.iter().any(|root| canonical.starts_with(root)) {
             Ok(canonical)
         } else {
             Err(format!(

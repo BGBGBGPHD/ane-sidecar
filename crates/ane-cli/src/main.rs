@@ -29,7 +29,10 @@ use ane_engine::{
     PullOptions, StatefulAneEmbedder,
 };
 use ane_index::{spawn_watcher, IndexStore, SearchOptions};
-use ane_server::{run_mcp_stdio, serve_http, AppState};
+use ane_server::{
+    bind_daemon_socket, default_daemon_socket_path, run_mcp_stdio, run_mcp_uds_proxy, serve_http,
+    serve_mcp_uds, AppState,
+};
 
 const DEFAULT_EMBED_MODEL: &str = "bge-small-en-v1.5";
 const PREFERRED_4D_EMBED_MODEL: &str = "bge-small-en-v1.5-ane4d";
@@ -58,6 +61,23 @@ enum McpClient {
     Cursor,
     Codex,
     Trae,
+    #[value(name = "antigravity", alias = "agy")]
+    Antigravity,
+    #[value(name = "workbuddy", alias = "wb")]
+    Workbuddy,
+    #[value(name = "vscode", alias = "vs-code")]
+    Vscode,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum SkillClient {
+    #[value(name = "antigravity", alias = "agy")]
+    Antigravity,
+    #[value(name = "workbuddy", alias = "wb")]
+    Workbuddy,
+    Codex,
+    All,
 }
 
 #[derive(Debug, Subcommand)]
@@ -125,6 +145,15 @@ enum Commands {
         /// Worker thread QoS class: default, utility, or background (defaults to utility when --interactive).
         #[arg(long, env = "ANE_SIDECAR_QOS")]
         qos: Option<String>,
+        /// Custom Unix domain socket path for the shared MCP daemon.
+        #[arg(long, env = "ANE_SIDECAR_DAEMON_SOCK")]
+        daemon_sock: Option<PathBuf>,
+        /// Disable binding the shared MCP Unix domain socket.
+        #[arg(long)]
+        no_daemon_sock: bool,
+        /// Internal flag used when auto-spawned by `ane-sidecar mcp` (falls back to port 0 if 8765 is busy).
+        #[arg(long, hide = true)]
+        daemon_auto: bool,
     },
 
     /// Run the MCP JSON-RPC 2.0 server over stdin/stdout (logs go to stderr only).
@@ -142,6 +171,12 @@ enum Commands {
         /// Allow additional workspace root paths for MCP tool access (repeatable).
         #[arg(long = "allow-root")]
         allow_root: Vec<PathBuf>,
+        /// Run an isolated in-process MCP server instead of proxying to the shared daemon.
+        #[arg(long, env = "ANE_SIDECAR_MCP_STANDALONE")]
+        standalone: bool,
+        /// Custom Unix domain socket path for the shared MCP daemon.
+        #[arg(long, env = "ANE_SIDECAR_DAEMON_SOCK")]
+        daemon_sock: Option<PathBuf>,
     },
 
     /// Incrementally index a local workspace directory on the Apple Neural Engine.
@@ -283,12 +318,20 @@ enum Commands {
         once: bool,
     },
 
-    /// Print or write MCP server configuration for Claude Code, Cursor, Codex, or Trae.
+    /// Print or write MCP server configuration for Claude Code, Cursor, Codex, Trae, Antigravity, WorkBuddy, VS Code, or all detected clients.
     InstallMcp {
         #[arg(long, value_enum)]
         client: McpClient,
         #[arg(long)]
         workspace: Option<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Install the ane-sidecar agent skill (`SKILL.md`) for Antigravity, WorkBuddy, Codex, or all detected clients.
+    InstallSkill {
+        #[arg(long, value_enum)]
+        client: SkillClient,
         #[arg(long)]
         dry_run: bool,
     },
@@ -555,6 +598,9 @@ async fn main() -> Result<()> {
             auth_token,
             interactive,
             qos,
+            daemon_sock,
+            no_daemon_sock,
+            daemon_auto,
         } => {
             cmd_serve(
                 ServeOptions {
@@ -569,6 +615,9 @@ async fn main() -> Result<()> {
                     auth_token,
                     interactive,
                     qos,
+                    daemon_sock,
+                    no_daemon_sock,
+                    daemon_auto,
                     print_banner: false,
                     open_browser: false,
                 },
@@ -583,6 +632,8 @@ async fn main() -> Result<()> {
             rerank_model,
             compute,
             allow_root,
+            standalone,
+            daemon_sock,
         } => {
             cmd_mcp(
                 workspace,
@@ -590,6 +641,8 @@ async fn main() -> Result<()> {
                 rerank_model,
                 compute,
                 allow_root,
+                standalone,
+                daemon_sock,
                 model_dir,
             )
             .await
@@ -697,6 +750,8 @@ async fn main() -> Result<()> {
             workspace,
             dry_run,
         } => cmd_install_mcp(client, workspace, dry_run),
+
+        Commands::InstallSkill { client, dry_run } => cmd_install_skill(client, dry_run),
 
         Commands::EmbedImage {
             path,
@@ -922,6 +977,9 @@ async fn cmd_up(
             auth_token: None,
             interactive,
             qos: None,
+            daemon_sock: None,
+            no_daemon_sock: false,
+            daemon_auto: false,
             print_banner: true,
             open_browser: open,
         },
@@ -942,6 +1000,9 @@ struct ServeOptions {
     auth_token: Option<String>,
     interactive: bool,
     qos: Option<String>,
+    daemon_sock: Option<PathBuf>,
+    no_daemon_sock: bool,
+    daemon_auto: bool,
     print_banner: bool,
     open_browser: bool,
 }
@@ -959,6 +1020,9 @@ async fn cmd_serve(opts: ServeOptions, model_dir: Option<&Path>) -> Result<()> {
         auth_token,
         interactive,
         qos,
+        daemon_sock,
+        no_daemon_sock,
+        daemon_auto,
         print_banner,
         open_browser,
     } = opts;
@@ -990,7 +1054,8 @@ async fn cmd_serve(opts: ServeOptions, model_dir: Option<&Path>) -> Result<()> {
     let reranker = try_load_reranker(rerank_name.as_deref(), target, model_dir);
 
     let watch_path_for_banner = watch.clone();
-    let (state, _watcher) = if StatefulAneEmbedder::is_stateful_manifest(&embed_dir) {
+    let is_stateful_mode = StatefulAneEmbedder::is_stateful_manifest(&embed_dir);
+    let state = if is_stateful_mode {
         if watch.is_some() {
             bail!(
                 "--watch workspace indexing requires a standard bucketed embedder; stateful model '{embed_name}' supports HTTP /v1/embeddings only"
@@ -1011,16 +1076,14 @@ async fn cmd_serve(opts: ServeOptions, model_dir: Option<&Path>) -> Result<()> {
             max_batch = 8,
             "loaded stateful MLState embedder for HTTP /v1/embeddings (single-concurrency Mutex)"
         );
-        let state = Arc::new(
+        Arc::new(
             AppState::new(None, reranker, None)
                 .with_stateful_embedder(stateful)
                 .with_allowed_roots(allowed_roots)
                 .with_http_mcp(enable_http_mcp, normalized_token),
-        );
-        (state, None)
+        )
     } else {
         let embedder = Arc::new(AneEmbedder::load(&embed_dir, target)?);
-        // Keep watcher alive for the lifetime of the server.
         let watcher = if let Some(watch_path) = watch.clone() {
             let store = Arc::new(IndexStore::open_for_workspace(&watch_path)?);
             let store_for_index = store.clone();
@@ -1035,7 +1098,10 @@ async fn cmd_serve(opts: ServeOptions, model_dir: Option<&Path>) -> Result<()> {
                 stats = ?stats,
                 "initial workspace index complete"
             );
-            Some(spawn_watcher(watch_path, store, embedder.clone())?)
+            Some((
+                watch_path.clone(),
+                spawn_watcher(watch_path, store, embedder.clone())?,
+            ))
         } else {
             None
         };
@@ -1045,19 +1111,66 @@ async fn cmd_serve(opts: ServeOptions, model_dir: Option<&Path>) -> Result<()> {
                 .with_allowed_roots(allowed_roots)
                 .with_http_mcp(enable_http_mcp, normalized_token),
         );
-        (state, watcher)
+        if let Some((watch_root, handle)) = watcher {
+            state.track_watcher(watch_root, handle);
+        }
+        state
     };
 
     let addr: SocketAddr = format!("{host}:{port}")
         .parse()
         .with_context(|| format!("invalid bind address '{host}:{port}'"))?;
-    let listener = tokio::net::TcpListener::bind(addr)
-        .await
-        .with_context(|| format!("failed to bind HTTP server on {addr}"))?;
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(err) if daemon_auto && err.kind() == std::io::ErrorKind::AddrInUse => {
+            let fallback: SocketAddr = format!("{host}:0").parse()?;
+            warn!(
+                requested = %addr,
+                "port already in use during auto-daemon startup; binding ephemeral loopback port"
+            );
+            tokio::net::TcpListener::bind(fallback)
+                .await
+                .with_context(|| format!("failed to bind fallback HTTP server on {fallback}"))?
+        }
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to bind HTTP server on {addr}"));
+        }
+    };
+    let bound_addr = listener.local_addr().unwrap_or(addr);
+
+    #[cfg(unix)]
+    let uds_runtime = if !is_stateful_mode && !no_daemon_sock {
+        let explicit_sock = daemon_sock.is_some();
+        let sock_path = daemon_sock.unwrap_or_else(default_daemon_socket_path);
+        if explicit_sock || port == 8765 || daemon_auto {
+            match bind_daemon_socket(&sock_path).await {
+                Ok((uds_listener, sock_guard)) => {
+                    let uds_state = Arc::clone(&state);
+                    let uds_task = tokio::spawn(async move {
+                        serve_mcp_uds(uds_listener, uds_state).await;
+                    });
+                    Some((uds_task, sock_guard))
+                }
+                Err(err) if explicit_sock || daemon_auto => return Err(err),
+                Err(err) => {
+                    info!(
+                        socket = %sock_path.display(),
+                        error = %err,
+                        "skipping shared MCP daemon socket; continuing HTTP serve"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     if enable_http_mcp {
         info!(
-            addr = %addr,
+            addr = %bound_addr,
             target = %target,
             http_mcp = "enabled (bearer auth)",
             allowed_roots = allowed_roots_count,
@@ -1065,7 +1178,7 @@ async fn cmd_serve(opts: ServeOptions, model_dir: Option<&Path>) -> Result<()> {
         );
     } else {
         info!(
-            addr = %addr,
+            addr = %bound_addr,
             target = %target,
             http_mcp = "disabled",
             allowed_roots = allowed_roots_count,
@@ -1074,7 +1187,7 @@ async fn cmd_serve(opts: ServeOptions, model_dir: Option<&Path>) -> Result<()> {
     }
 
     if print_banner {
-        let base_url = format!("http://{host}:{port}");
+        let base_url = format!("http://{bound_addr}");
         let dashboard_url = format!("{base_url}/dashboard");
         let watch_label = watch_path_for_banner
             .as_deref()
@@ -1117,22 +1230,51 @@ async fn cmd_serve(opts: ServeOptions, model_dir: Option<&Path>) -> Result<()> {
         }
     }
 
-    serve_http(listener, state).await?;
+    let res = serve_http(listener, state).await;
 
-    Ok(())
+    #[cfg(unix)]
+    if let Some((uds_task, sock_guard)) = uds_runtime {
+        uds_task.abort();
+        drop(sock_guard);
+    }
+
+    res
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn cmd_mcp(
     workspace: Option<PathBuf>,
     embed_model: Option<String>,
     rerank_model: Option<String>,
     compute: String,
     allow_root: Vec<PathBuf>,
+    standalone: bool,
+    daemon_sock: Option<PathBuf>,
     model_dir: Option<&Path>,
 ) -> Result<()> {
     let allowed_roots = collect_allowed_roots(allow_root, workspace.as_deref());
     let allowed_roots_count = allowed_roots.len();
 
+    #[cfg(unix)]
+    if !standalone {
+        let sock_path = daemon_sock.unwrap_or_else(default_daemon_socket_path);
+        ensure_shared_daemon_running(
+            &sock_path,
+            embed_model.as_deref(),
+            rerank_model.as_deref(),
+            &compute,
+            model_dir,
+        )
+        .await?;
+        info!(
+            socket = %sock_path.display(),
+            workspaces = allowed_roots_count,
+            "starting thin MCP stdio proxy to shared ane-sidecar daemon"
+        );
+        return run_mcp_uds_proxy(&sock_path, &allowed_roots, workspace.as_deref()).await;
+    }
+
+    let _ = (standalone, daemon_sock);
     let target: ComputeTarget = compute.parse()?;
     let embed_name = resolve_default_or_explicit_model(
         embed_model,
@@ -1150,9 +1292,118 @@ async fn cmd_mcp(
     info!(
         target = %target,
         allowed_roots = allowed_roots_count,
-        "starting ane-sidecar MCP stdio server"
+        "starting standalone ane-sidecar MCP stdio server"
     );
     run_mcp_stdio(state).await
+}
+
+#[cfg(unix)]
+async fn ensure_shared_daemon_running(
+    sock_path: &Path,
+    embed_model: Option<&str>,
+    rerank_model: Option<&str>,
+    compute: &str,
+    model_dir: Option<&Path>,
+) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+
+    if sock_path.exists()
+        && tokio::time::timeout(
+            Duration::from_millis(300),
+            tokio::net::UnixStream::connect(sock_path),
+        )
+        .await
+        .is_ok_and(|r| r.is_ok())
+    {
+        return Ok(());
+    }
+
+    let raw_exe = std::env::current_exe().context("failed to resolve current executable path")?;
+    let exe = fs::canonicalize(&raw_exe).unwrap_or(raw_exe);
+
+    let log_dir = sock_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let _ = fs::create_dir_all(&log_dir);
+    let log_path = log_dir.join("daemon.log");
+    let stderr_stdio = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .map(Stdio::from)
+        .unwrap_or_else(|_| Stdio::null());
+
+    let mut cmd = std::process::Command::new(&exe);
+    if let Some(dir) = model_dir {
+        cmd.arg("--model-dir").arg(dir);
+    }
+    cmd.args([
+        "serve",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "8765",
+        "--compute",
+        compute,
+        "--daemon-auto",
+        "--daemon-sock",
+    ])
+    .arg(sock_path);
+    if let Some(em) = embed_model {
+        cmd.args(["--embed-model", em]);
+    }
+    if let Some(rm) = rerank_model {
+        cmd.args(["--rerank-model", rm]);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(stderr_stdio)
+        .process_group(0);
+
+    let mut child = cmd.spawn().with_context(|| {
+        format!(
+            "failed to auto-spawn shared ane-sidecar daemon ({})",
+            exe.display()
+        )
+    })?;
+    info!(
+        pid = child.id(),
+        socket = %sock_path.display(),
+        log = %log_path.display(),
+        "auto-spawned shared ane-sidecar daemon"
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait()? {
+            if tokio::net::UnixStream::connect(sock_path).await.is_ok() {
+                return Ok(());
+            }
+            bail!(
+                "auto-spawned ane-sidecar daemon exited early ({status}); see {}",
+                log_path.display()
+            );
+        }
+        if tokio::time::timeout(
+            Duration::from_millis(200),
+            tokio::net::UnixStream::connect(sock_path),
+        )
+        .await
+        .is_ok_and(|r| r.is_ok())
+        {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    bail!(
+        "timed out waiting for shared ane-sidecar daemon socket {} (see {})",
+        sock_path.display(),
+        log_path.display()
+    )
 }
 
 fn cmd_index(
@@ -3777,14 +4028,6 @@ fn format_install_mcp_claude_command(exe: &Path, workspace: &Path) -> String {
     )
 }
 
-fn format_install_mcp_codex_command(exe: &Path, workspace: &Path) -> String {
-    format!(
-        "codex mcp add ane-sidecar -- {} mcp --workspace {}",
-        shell_quote(&exe.display().to_string()),
-        shell_quote(&workspace.display().to_string())
-    )
-}
-
 fn format_install_mcp_codex_toml(exe: &Path, workspace: &Path) -> String {
     let exe_esc = toml_escape(&exe.display().to_string());
     let ws_esc = toml_escape(&workspace.display().to_string());
@@ -3835,14 +4078,187 @@ fn merge_cursor_mcp_json(existing: Option<&str>, exe: &Path, workspace: &Path) -
     merge_mcp_json(existing, exe, workspace, ".cursor/mcp.json")
 }
 
+fn merge_vscode_mcp_json(existing: Option<&str>, exe: &Path, workspace: &Path) -> Result<String> {
+    let mut root: Map<String, Value> = match existing {
+        Some(raw) if !raw.trim().is_empty() => {
+            let parsed: Value =
+                serde_json::from_str(raw).context("existing .vscode/mcp.json is not valid JSON")?;
+            match parsed {
+                Value::Object(map) => map,
+                _ => bail!("existing .vscode/mcp.json root must be a JSON object"),
+            }
+        }
+        _ => Map::new(),
+    };
+
+    let servers_entry = root
+        .entry("servers".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let servers_obj = servers_entry
+        .as_object_mut()
+        .context("existing .vscode/mcp.json 'servers' field must be a JSON object")?;
+
+    servers_obj.insert(
+        "ane-sidecar".to_string(),
+        json!({
+            "type": "stdio",
+            "command": exe.display().to_string(),
+            "args": ["mcp", "--workspace", workspace.display().to_string()]
+        }),
+    );
+
+    let mut rendered = serde_json::to_string_pretty(&Value::Object(root))?;
+    rendered.push('\n');
+    Ok(rendered)
+}
+
+fn merge_codex_mcp_toml(existing: Option<&str>, exe: &Path, workspace: &Path) -> String {
+    let block = format_install_mcp_codex_toml(exe, workspace);
+    let raw = match existing {
+        Some(s) if !s.trim().is_empty() => s,
+        _ => return block,
+    };
+
+    let mut kept_lines: Vec<&str> = Vec::new();
+    let mut skipping = false;
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            let section = trimmed[1..trimmed.len() - 1].trim();
+            if section == "mcp_servers.ane-sidecar"
+                || section.starts_with("mcp_servers.ane-sidecar.")
+            {
+                skipping = true;
+                continue;
+            }
+            skipping = false;
+        }
+        if !skipping {
+            kept_lines.push(line);
+        }
+    }
+
+    while kept_lines.last().is_some_and(|l| l.trim().is_empty()) {
+        kept_lines.pop();
+    }
+
+    if kept_lines.is_empty() {
+        block
+    } else {
+        format!("{}\n\n{block}", kept_lines.join("\n"))
+    }
+}
+
+fn write_file_atomic(path: &Path, content: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    let fname = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("config");
+    let tmp_path = path.with_file_name(format!(".{fname}.tmp-{}", std::process::id()));
+    fs::write(&tmp_path, content)
+        .with_context(|| format!("failed to write temporary file {}", tmp_path.display()))?;
+    fs::rename(&tmp_path, path).with_context(|| {
+        format!(
+            "failed to rename {} -> {}",
+            tmp_path.display(),
+            path.display()
+        )
+    })
+}
+
+fn home_dir() -> Result<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .context("HOME environment variable is not set")
+}
+
+fn antigravity_mcp_config_path() -> Result<PathBuf> {
+    Ok(home_dir()?
+        .join(".gemini")
+        .join("config")
+        .join("mcp_config.json"))
+}
+
+fn workbuddy_mcp_config_path() -> Result<PathBuf> {
+    Ok(home_dir()?.join(".workbuddy-ai").join("mcp.json"))
+}
+
+fn codex_config_toml_path() -> Result<PathBuf> {
+    Ok(home_dir()?.join(".codex").join("config.toml"))
+}
+
 fn trae_mcp_config_path() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME").context("HOME environment variable is not set")?;
-    Ok(PathBuf::from(home)
+    Ok(home_dir()?
         .join("Library")
         .join("Application Support")
         .join("Trae")
         .join("User")
         .join("mcp.json"))
+}
+
+fn write_or_preview_config(
+    client_label: &str,
+    path: &Path,
+    content: &str,
+    dry_run: bool,
+) -> Result<()> {
+    if dry_run {
+        println!("# Dry run ({client_label}): would write {}", path.display());
+        print!("{content}");
+    } else {
+        write_file_atomic(path, content)?;
+        println!("Wrote {client_label} MCP config to {}", path.display());
+    }
+    Ok(())
+}
+
+fn install_mcp_json_client(
+    client_label: &str,
+    mcp_path: &Path,
+    exe: &Path,
+    ws: &Path,
+    dry_run: bool,
+) -> Result<()> {
+    let label = mcp_path.display().to_string();
+    let existing = if mcp_path.is_file() {
+        Some(fs::read_to_string(mcp_path).with_context(|| format!("failed to read {label}"))?)
+    } else {
+        None
+    };
+    let merged = merge_mcp_json(existing.as_deref(), exe, ws, &label)?;
+    write_or_preview_config(client_label, mcp_path, &merged, dry_run)
+}
+
+fn install_mcp_codex_client(exe: &Path, ws: &Path, dry_run: bool) -> Result<()> {
+    let path = codex_config_toml_path()?;
+    let existing = if path.is_file() {
+        Some(
+            fs::read_to_string(&path)
+                .with_context(|| format!("failed to read {}", path.display()))?,
+        )
+    } else {
+        None
+    };
+    let merged = merge_codex_mcp_toml(existing.as_deref(), exe, ws);
+    write_or_preview_config("Codex", &path, &merged, dry_run)
+}
+
+fn install_mcp_vscode_client(exe: &Path, ws: &Path, dry_run: bool) -> Result<()> {
+    let path = ws.join(".vscode").join("mcp.json");
+    let existing = if path.is_file() {
+        Some(
+            fs::read_to_string(&path)
+                .with_context(|| format!("failed to read {}", path.display()))?,
+        )
+    } else {
+        None
+    };
+    let merged = merge_vscode_mcp_json(existing.as_deref(), exe, ws)?;
+    write_or_preview_config("VS Code", &path, &merged, dry_run)
 }
 
 fn cmd_install_mcp(client: McpClient, workspace: Option<PathBuf>, dry_run: bool) -> Result<()> {
@@ -3863,8 +4279,7 @@ fn cmd_install_mcp(client: McpClient, workspace: Option<PathBuf>, dry_run: bool)
             print!("{json_cfg}");
         }
         McpClient::Cursor => {
-            let cursor_dir = ws.join(".cursor");
-            let mcp_path = cursor_dir.join("mcp.json");
+            let mcp_path = ws.join(".cursor").join("mcp.json");
             let existing = if mcp_path.is_file() {
                 Some(
                     fs::read_to_string(&mcp_path)
@@ -3874,52 +4289,153 @@ fn cmd_install_mcp(client: McpClient, workspace: Option<PathBuf>, dry_run: bool)
                 None
             };
             let merged = merge_cursor_mcp_json(existing.as_deref(), &exe, &ws)?;
-            if dry_run {
-                println!("# Dry run: would write {}", mcp_path.display());
-                print!("{merged}");
-            } else {
-                fs::create_dir_all(&cursor_dir)
-                    .with_context(|| format!("failed to create {}", cursor_dir.display()))?;
-                fs::write(&mcp_path, &merged)
-                    .with_context(|| format!("failed to write {}", mcp_path.display()))?;
-                println!("Wrote Cursor MCP config to {}", mcp_path.display());
-                print!("{merged}");
-            }
+            write_or_preview_config("Cursor", &mcp_path, &merged, dry_run)?;
         }
         McpClient::Codex => {
-            let cmd = format_install_mcp_codex_command(&exe, &ws);
-            let toml = format_install_mcp_codex_toml(&exe, &ws);
-            println!("# Codex MCP setup (run in your terminal):");
-            println!("{cmd}\n");
-            println!("# Or add to ~/.codex/config.toml:");
-            print!("{toml}");
+            install_mcp_codex_client(&exe, &ws, dry_run)?;
         }
         McpClient::Trae => {
             let mcp_path = trae_mcp_config_path()?;
-            let label = mcp_path.display().to_string();
-            let existing = if mcp_path.is_file() {
-                Some(
-                    fs::read_to_string(&mcp_path)
-                        .with_context(|| format!("failed to read {label}"))?,
-                )
-            } else {
-                None
-            };
-            let merged = merge_mcp_json(existing.as_deref(), &exe, &ws, &label)?;
-            if dry_run {
-                println!("# Dry run: would write {label}");
-                print!("{merged}");
-            } else {
-                if let Some(parent) = mcp_path.parent() {
-                    fs::create_dir_all(parent)
-                        .with_context(|| format!("failed to create {}", parent.display()))?;
-                }
-                fs::write(&mcp_path, &merged)
-                    .with_context(|| format!("failed to write {label}"))?;
-                println!("Wrote Trae MCP config to {label}");
-                print!("{merged}");
-            }
+            install_mcp_json_client("Trae", &mcp_path, &exe, &ws, dry_run)?;
         }
+        McpClient::Antigravity => {
+            let mcp_path = antigravity_mcp_config_path()?;
+            install_mcp_json_client("Antigravity", &mcp_path, &exe, &ws, dry_run)?;
+        }
+        McpClient::Workbuddy => {
+            let mcp_path = workbuddy_mcp_config_path()?;
+            install_mcp_json_client("WorkBuddy", &mcp_path, &exe, &ws, dry_run)?;
+        }
+        McpClient::Vscode => {
+            install_mcp_vscode_client(&exe, &ws, dry_run)?;
+        }
+        McpClient::All => {
+            let home = home_dir()?;
+            let mut installed = Vec::new();
+            if home.join(".gemini").join("config").is_dir() {
+                let p = antigravity_mcp_config_path()?;
+                install_mcp_json_client("Antigravity", &p, &exe, &ws, dry_run)?;
+                installed.push("antigravity");
+            }
+            if home.join(".workbuddy-ai").is_dir() {
+                let p = workbuddy_mcp_config_path()?;
+                install_mcp_json_client("WorkBuddy", &p, &exe, &ws, dry_run)?;
+                installed.push("workbuddy");
+            }
+            if home.join(".codex").is_dir() {
+                install_mcp_codex_client(&exe, &ws, dry_run)?;
+                installed.push("codex");
+            }
+            if let Ok(trae_path) = trae_mcp_config_path() {
+                if trae_path.parent().is_some_and(Path::is_dir) {
+                    install_mcp_json_client("Trae", &trae_path, &exe, &ws, dry_run)?;
+                    installed.push("trae");
+                }
+            }
+            install_mcp_vscode_client(&exe, &ws, dry_run)?;
+            installed.push("vscode");
+            if ws.join(".cursor").is_dir() {
+                let p = ws.join(".cursor").join("mcp.json");
+                install_mcp_json_client("Cursor", &p, &exe, &ws, dry_run)?;
+                installed.push("cursor");
+            }
+            println!(
+                "# {} MCP for {} client(s): {}",
+                if dry_run {
+                    "Would configure"
+                } else {
+                    "Configured"
+                },
+                installed.len(),
+                installed.join(", ")
+            );
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Agent skill installer (`ane-sidecar install-skill`)
+// ---------------------------------------------------------------------------
+
+fn render_ane_sidecar_skill_md() -> &'static str {
+    r#"---
+name: ane-sidecar
+description: Local Apple Neural Engine hybrid semantic search, cross-encoder reranking, and workspace indexing via ane-sidecar MCP. Prefer ane_search over blind grep or full-file reads for conceptual code discovery and cross-file questions.
+---
+
+# ANE-Sidecar Local Semantic Retrieval
+
+Use the `ane-sidecar` MCP tools backed by the shared local ANE daemon (zero GPU contention, millisecond latency):
+
+1. **Conceptual or cross-file code lookup**: call `ane_search(query, path?, top_k=8, use_rerank=true)` first instead of running broad `grep` loops or reading whole files. It combines dense ANE vectors, filtered FTS5 BM25, RRF fusion, and ANE cross-encoder reranking.
+2. **Exact symbol / literal string lookup**: continue using fast literal search (`rg`) when you already know the exact identifier.
+3. **Refresh index after large external edits**: call `ane_index_path(path)` if a workspace has not been indexed yet. Connected workspaces are watched automatically by the shared daemon.
+4. **Rank candidate snippets or docs**: call `ane_rerank(query, documents, top_n?)` when you already have candidate passages to sort.
+5. **Inspect health / hardware placement**: call `ane_status` to check loaded models, watched workspaces, and GPU utilization, or `ane_audit` for `MLComputePlan` op coverage.
+"#
+}
+
+fn skill_install_path(home: &Path, client: SkillClient) -> PathBuf {
+    match client {
+        SkillClient::Antigravity => home
+            .join(".gemini")
+            .join("config")
+            .join("skills")
+            .join("ane-sidecar")
+            .join("SKILL.md"),
+        SkillClient::Workbuddy => home
+            .join(".workbuddy-ai")
+            .join("skills")
+            .join("ane-sidecar")
+            .join("SKILL.md"),
+        SkillClient::Codex => home
+            .join(".codex")
+            .join("skills")
+            .join("ane-sidecar")
+            .join("SKILL.md"),
+        SkillClient::All => unreachable!("SkillClient::All expands to individual targets"),
+    }
+}
+
+fn cmd_install_skill(client: SkillClient, dry_run: bool) -> Result<()> {
+    let home = home_dir()?;
+    let content = render_ane_sidecar_skill_md();
+
+    let targets: Vec<(&str, SkillClient)> = match client {
+        SkillClient::Antigravity => vec![("Antigravity", SkillClient::Antigravity)],
+        SkillClient::Workbuddy => vec![("WorkBuddy", SkillClient::Workbuddy)],
+        SkillClient::Codex => vec![("Codex", SkillClient::Codex)],
+        SkillClient::All => {
+            let mut list = Vec::new();
+            if home.join(".gemini").join("config").is_dir() {
+                list.push(("Antigravity", SkillClient::Antigravity));
+            }
+            if home.join(".workbuddy-ai").is_dir() {
+                list.push(("WorkBuddy", SkillClient::Workbuddy));
+            }
+            if home.join(".codex").is_dir() {
+                list.push(("Codex", SkillClient::Codex));
+            }
+            list
+        }
+    };
+
+    if targets.is_empty() {
+        bail!("no supported agent config directories found (~/.gemini/config, ~/.workbuddy-ai, ~/.codex)");
+    }
+
+    for (label, target) in targets {
+        let dest = skill_install_path(&home, target);
+        if dry_run {
+            println!("# Dry run ({label}): would write {}", dest.display());
+        } else {
+            write_file_atomic(&dest, content)?;
+            println!("Wrote {label} skill to {}", dest.display());
+        }
+    }
+    if dry_run {
+        println!("\n{content}");
     }
     Ok(())
 }
@@ -4738,6 +5254,98 @@ mod tests {
         assert_eq!(
             select_up_models(true, true, true),
             ("bge-small-zh-v1.5-ane4d", None)
+        );
+    }
+
+    #[test]
+    fn merge_mcp_json_handles_empty_and_existing_workbuddy() {
+        let exe = Path::new("/usr/local/bin/ane-sidecar");
+        let ws = Path::new("/tmp/project");
+
+        // 0-byte empty file (like an unconfigured Antigravity mcp_config.json)
+        let from_empty = merge_mcp_json(Some(""), exe, ws, "mcp_config.json").unwrap();
+        let val: Value = serde_json::from_str(&from_empty).unwrap();
+        assert_eq!(
+            val["mcpServers"]["ane-sidecar"]["command"],
+            "/usr/local/bin/ane-sidecar"
+        );
+        assert_eq!(
+            val["mcpServers"]["ane-sidecar"]["args"],
+            json!(["mcp", "--workspace", "/tmp/project"])
+        );
+
+        // Populated WorkBuddy mcp.json preserves sibling entries
+        let existing = r#"{"mcpServers":{"designkit":{"command":"dk","args":[]}}}"#;
+        let merged = merge_mcp_json(Some(existing), exe, ws, "mcp.json").unwrap();
+        let val: Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(val["mcpServers"]["designkit"]["command"], "dk");
+        assert_eq!(
+            val["mcpServers"]["ane-sidecar"]["command"],
+            "/usr/local/bin/ane-sidecar"
+        );
+    }
+
+    #[test]
+    fn merge_vscode_mcp_json_preserves_servers_and_inputs() {
+        let exe = Path::new("/usr/local/bin/ane-sidecar");
+        let ws = Path::new("/tmp/project");
+        let existing = r#"{"inputs":[{"id":"apiKey","type":"promptString"}],"servers":{"other":{"type":"stdio","command":"x"}}}"#;
+        let merged = merge_vscode_mcp_json(Some(existing), exe, ws).unwrap();
+        let val: Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(val["inputs"][0]["id"], "apiKey");
+        assert_eq!(val["servers"]["other"]["command"], "x");
+        assert_eq!(val["servers"]["ane-sidecar"]["type"], "stdio");
+        assert_eq!(
+            val["servers"]["ane-sidecar"]["command"],
+            "/usr/local/bin/ane-sidecar"
+        );
+        assert_eq!(
+            val["servers"]["ane-sidecar"]["args"],
+            json!(["mcp", "--workspace", "/tmp/project"])
+        );
+    }
+
+    #[test]
+    fn merge_codex_mcp_toml_appends_replaces_and_drops_subtables() {
+        let exe = Path::new("/usr/local/bin/ane-sidecar");
+        let ws1 = Path::new("/tmp/ws1");
+        let ws2 = Path::new("/tmp/ws2");
+
+        let base =
+            "# user comment\nmodel = \"o3\"\n\n[mcp_servers.node_repl]\ncommand = \"node\"\n";
+        let added = merge_codex_mcp_toml(Some(base), exe, ws1);
+        assert!(added.contains("# user comment"));
+        assert!(added.contains("[mcp_servers.node_repl]"));
+        assert!(added.contains("args = [\"mcp\", \"--workspace\", \"/tmp/ws1\"]"));
+
+        let with_subtable = format!(
+            "{added}\n[mcp_servers.ane-sidecar.env]\nFOO = \"1\"\n\n[mcp_servers.other]\ncommand = \"other\"\n"
+        );
+        let replaced = merge_codex_mcp_toml(Some(&with_subtable), exe, ws2);
+        assert!(!replaced.contains("/tmp/ws1"));
+        assert!(!replaced.contains("[mcp_servers.ane-sidecar.env]"));
+        assert!(replaced.contains("[mcp_servers.other]"));
+        assert!(replaced.contains("args = [\"mcp\", \"--workspace\", \"/tmp/ws2\"]"));
+        assert_eq!(replaced.matches("[mcp_servers.ane-sidecar]").count(), 1);
+    }
+
+    #[test]
+    fn skill_md_and_install_paths_are_valid() {
+        let md = render_ane_sidecar_skill_md();
+        assert!(md.starts_with("---\nname: ane-sidecar\n"));
+        assert!(md.contains("ane_search"));
+        let home = Path::new("/tmp/fake-home");
+        assert_eq!(
+            skill_install_path(home, SkillClient::Antigravity),
+            home.join(".gemini/config/skills/ane-sidecar/SKILL.md")
+        );
+        assert_eq!(
+            skill_install_path(home, SkillClient::Workbuddy),
+            home.join(".workbuddy-ai/skills/ane-sidecar/SKILL.md")
+        );
+        assert_eq!(
+            skill_install_path(home, SkillClient::Codex),
+            home.join(".codex/skills/ane-sidecar/SKILL.md")
         );
     }
 }

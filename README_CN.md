@@ -53,7 +53,8 @@ ane-sidecar up --int8 --open
 
 | 场景 | 命令或代码 |
 | :--- | :--- |
-| Claude Code、Cursor、Codex、Trae（MCP） | `ane-sidecar install-mcp --client claude-code --workspace .`（也支持 `cursor`、`codex`、`trae`） |
+| Claude Code、Cursor、Codex、Trae、Antigravity、WorkBuddy、VS Code（MCP） | `ane-sidecar install-mcp --client all --workspace .`（也可单独指定 `antigravity`、`workbuddy`、`codex`、`vscode`、`claude-code`、`cursor`、`trae`） |
+| Antigravity、WorkBuddy、Codex 共享 Skill（`SKILL.md`） | `ane-sidecar install-skill --client all` |
 | OpenAI Python SDK | `OpenAI(base_url="http://127.0.0.1:8765/v1", api_key="local").embeddings.create(model="bge-small-en-v1.5-ane4d", input="hello")` |
 | 命令行检索、监控、审计 | `ane-sidecar search "MLComputePlan" --path .`、`ane-sidecar top`、`ane-sidecar audit` |
 
@@ -241,7 +242,7 @@ Homebrew Formula 在 [`packaging/homebrew/ane-sidecar.rb`](packaging/homebrew/an
 
 ### 默认安全策略
 
-服务默认只绑定 `127.0.0.1:8765`，启用 localhost CORS 和 `Host` 校验。传 `--allow-root <dir>` 可以把 `/v1/search` 和 MCP 的文件/索引访问限制在指定目录里。stdio MCP（`ane-sidecar mcp`）始终开启；HTTP `POST /mcp` 默认关闭，需要显式传入 `--enable-http-mcp --auth-token <token>` 才会打开。`ane-sidecar pull` 会自动校验 `SHA256SUMS.txt`；自定义 `--url` 如果没传 `--sha256 <hex>`，必须显式加上 `--allow-unverified`。
+服务默认只绑定 `127.0.0.1:8765`，启用 localhost CORS 和 `Host` 校验。`ane-sidecar mcp` 默认作为轻量 stdio 代理，通过仅限当前用户的 `0600` Unix Domain Socket（`~/.ane-sidecar/daemon.sock`）连到同一个共享 daemon（未启动时自动在后台拉起），让多个 IDE 窗口和 Agent 共享一份模型内存、批处理队列和按工作区动态托管的文件监听；如需单进程隔离运行可加 `--standalone`。传 `--allow-root <dir>` 可以把 `/v1/search` 和 MCP 的文件/索引访问限制在指定目录里。stdio MCP（`ane-sidecar mcp`）始终开启；HTTP `POST /mcp` 默认关闭，需要显式传入 `--enable-http-mcp --auth-token <token>` 才会打开。`ane-sidecar pull` 会自动校验 `SHA256SUMS.txt`；自定义 `--url` 如果没传 `--sha256 <hex>`，必须显式加上 `--allow-unverified`。
 
 ## 更多文档
 

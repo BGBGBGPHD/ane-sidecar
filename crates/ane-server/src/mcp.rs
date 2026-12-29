@@ -3,13 +3,14 @@
 //! CRITICAL: Never write logs or non-JSON-RPC output to stdout. Only single-line
 //! JSON-RPC 2.0 messages are written to stdout; diagnostics must go to stderr.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use ane_index::{default_db_path_for_workspace, IndexStore, SearchOptions};
 
@@ -18,6 +19,298 @@ use crate::AppState;
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 const SERVER_NAME: &str = "ane-sidecar";
 const SERVER_VERSION: &str = "0.1.0";
+const REGISTER_WORKSPACE_METHOD: &str = "ane/register_workspace";
+
+/// Default Unix domain socket path for the shared local `ane-sidecar` daemon.
+pub fn default_daemon_socket_path() -> PathBuf {
+    if let Some(raw) = std::env::var_os("ANE_SIDECAR_DAEMON_SOCK") {
+        let p = PathBuf::from(raw);
+        if !p.as_os_str().is_empty() {
+            return p;
+        }
+    }
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join(".ane-sidecar").join("daemon.sock")
+}
+
+/// RAII guard that removes a bound Unix domain socket file on drop.
+pub struct SocketFileGuard(PathBuf);
+
+impl SocketFileGuard {
+    /// Return the guarded socket path.
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for SocketFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Bind an owner-only (`0o600`) Unix domain socket, probing and cleaning up stale socket files.
+#[cfg(unix)]
+pub async fn bind_daemon_socket(
+    path: &Path,
+) -> Result<(tokio::net::UnixListener, SocketFileGuard)> {
+    use std::os::unix::fs::PermissionsExt;
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create socket dir {}", parent.display()))?;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    if path.exists() {
+        let probe = tokio::time::timeout(
+            Duration::from_millis(300),
+            tokio::net::UnixStream::connect(path),
+        )
+        .await;
+        if matches!(probe, Ok(Ok(_))) {
+            bail!(
+                "another ane-sidecar daemon is already listening on {}",
+                path.display()
+            );
+        }
+        std::fs::remove_file(path)
+            .with_context(|| format!("failed to remove stale socket {}", path.display()))?;
+    }
+
+    let listener = tokio::net::UnixListener::bind(path)
+        .with_context(|| format!("failed to bind daemon socket {}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("failed to chmod 0600 on {}", path.display()))?;
+
+    info!(socket = %path.display(), "bound shared MCP Unix domain socket (0600)");
+    Ok((listener, SocketFileGuard(path.to_path_buf())))
+}
+
+/// Serve newline-delimited JSON-RPC 2.0 MCP sessions over an owner-only Unix domain socket.
+///
+/// Each connected client owns an isolated `session_default_workspace` and may call the
+/// UDS-only `ane/register_workspace` control method (never exposed over HTTP `POST /mcp`).
+#[cfg(unix)]
+pub async fn serve_mcp_uds(listener: tokio::net::UnixListener, state: Arc<AppState>) {
+    loop {
+        let (stream, _) = match listener.accept().await {
+            Ok(pair) => pair,
+            Err(err) => {
+                warn!(error = %err, "failed accepting UDS MCP client");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+        };
+        let conn_state = Arc::clone(&state);
+        tokio::spawn(async move {
+            if let Err(err) = handle_uds_client(stream, conn_state).await {
+                debug!(error = %err, "UDS MCP client session ended");
+            }
+        });
+    }
+}
+
+#[cfg(unix)]
+async fn handle_uds_client(stream: tokio::net::UnixStream, state: Arc<AppState>) -> Result<()> {
+    let (read_half, mut write_half) = stream.into_split();
+    let mut lines = BufReader::new(read_half).lines();
+    let mut session_default_workspace: Option<PathBuf> = None;
+
+    while let Some(line) = lines.next_line().await? {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        let response = match serde_json::from_str::<Value>(trimmed) {
+            Ok(msg) => {
+                let is_register = msg
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| m == REGISTER_WORKSPACE_METHOD);
+                if is_register {
+                    handle_uds_register_workspace(&msg, &state, &mut session_default_workspace)
+                } else {
+                    handle_jsonrpc_message_with_workspace(
+                        msg,
+                        &state,
+                        session_default_workspace.as_deref(),
+                    )
+                    .await
+                }
+            }
+            Err(err) => Some(jsonrpc_error(
+                Value::Null,
+                -32700,
+                format!("Parse error: {err}"),
+            )),
+        };
+
+        if let Some(resp) = response {
+            let serialized = serde_json::to_string(&resp)?;
+            write_half.write_all(serialized.as_bytes()).await?;
+            write_half.write_all(b"\n").await?;
+            write_half.flush().await?;
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(unix)]
+fn handle_uds_register_workspace(
+    msg: &Value,
+    state: &Arc<AppState>,
+    session_default_workspace: &mut Option<PathBuf>,
+) -> Option<Value> {
+    let id = msg.get("id").cloned()?;
+    let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+    let Some(path_str) = params.get("path").and_then(Value::as_str) else {
+        return Some(jsonrpc_error(
+            id,
+            -32602,
+            "Invalid params: missing required string 'path'",
+        ));
+    };
+    let watch = params.get("watch").and_then(Value::as_bool).unwrap_or(true);
+    let set_default = params
+        .get("set_default")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    match state.register_workspace(Path::new(path_str), watch) {
+        Ok(canonical) => {
+            if set_default {
+                *session_default_workspace = Some(canonical.clone());
+            }
+            Some(jsonrpc_ok(
+                id,
+                json!({
+                    "workspace": canonical.display().to_string(),
+                    "watching": watch,
+                    "default": set_default
+                }),
+            ))
+        }
+        Err(err) => Some(jsonrpc_error(id, -32602, err)),
+    }
+}
+
+/// Bridge local `stdin` / `stdout` to a running shared `ane-sidecar` daemon over Unix domain socket,
+/// registering any workspace roots on connect before forwarding MCP JSON-RPC traffic.
+#[cfg(unix)]
+pub async fn run_mcp_uds_proxy(
+    sock_path: &Path,
+    workspaces: &[PathBuf],
+    primary_workspace: Option<&Path>,
+) -> Result<()> {
+    let stream = tokio::net::UnixStream::connect(sock_path)
+        .await
+        .with_context(|| {
+            format!(
+                "failed to connect to shared ane-sidecar daemon socket {}",
+                sock_path.display()
+            )
+        })?;
+    let (read_half, mut write_half) = stream.into_split();
+    let mut uds_lines = BufReader::new(read_half).lines();
+
+    let primary_canon = primary_workspace.and_then(|p| std::fs::canonicalize(p).ok());
+    let mut registered_default = false;
+    for (idx, ws) in workspaces.iter().enumerate() {
+        let ws_canon = std::fs::canonicalize(ws).unwrap_or_else(|_| ws.clone());
+        let is_primary = match &primary_canon {
+            Some(pc) => ws_canon == *pc,
+            None => idx == 0,
+        };
+        if is_primary {
+            registered_default = true;
+        }
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": format!("__ane_register_{idx}"),
+            "method": REGISTER_WORKSPACE_METHOD,
+            "params": {
+                "path": ws_canon.display().to_string(),
+                "watch": true,
+                "set_default": is_primary
+            }
+        });
+        let line = serde_json::to_string(&req)?;
+        write_half.write_all(line.as_bytes()).await?;
+        write_half.write_all(b"\n").await?;
+        write_half.flush().await?;
+
+        let Some(resp_line) = uds_lines.next_line().await? else {
+            bail!("shared daemon closed socket during workspace registration");
+        };
+        if let Ok(resp) = serde_json::from_str::<Value>(&resp_line) {
+            if let Some(err) = resp.get("error") {
+                warn!(
+                    workspace = %ws_canon.display(),
+                    error = %err,
+                    "failed to register workspace with shared daemon"
+                );
+            }
+        }
+    }
+
+    if !registered_default {
+        if let Some(ws) = primary_workspace {
+            let ws_canon = std::fs::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": "__ane_register_primary",
+                "method": REGISTER_WORKSPACE_METHOD,
+                "params": {
+                    "path": ws_canon.display().to_string(),
+                    "watch": true,
+                    "set_default": true
+                }
+            });
+            let line = serde_json::to_string(&req)?;
+            write_half.write_all(line.as_bytes()).await?;
+            write_half.write_all(b"\n").await?;
+            write_half.flush().await?;
+            let _ = uds_lines.next_line().await?;
+        }
+    }
+
+    let mut stdin_lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut stdout = tokio::io::stdout();
+
+    let c2s = async {
+        while let Some(line) = stdin_lines.next_line().await? {
+            if line.trim().is_empty() {
+                continue;
+            }
+            write_half.write_all(line.as_bytes()).await?;
+            write_half.write_all(b"\n").await?;
+            write_half.flush().await?;
+        }
+        let _ = write_half.shutdown().await;
+        Ok::<(), anyhow::Error>(())
+    };
+
+    let s2c = async {
+        while let Some(line) = uds_lines.next_line().await? {
+            stdout.write_all(line.as_bytes()).await?;
+            stdout.write_all(b"\n").await?;
+            stdout.flush().await?;
+        }
+        Ok::<(), anyhow::Error>(())
+    };
+
+    tokio::select! {
+        res = c2s => res,
+        res = s2c => res,
+    }
+}
 
 /// Run the MCP server loop over `stdin` / `stdout` using newline-delimited JSON-RPC 2.0.
 pub async fn run_mcp_stdio(state: Arc<AppState>) -> Result<()> {
@@ -65,6 +358,15 @@ pub async fn run_mcp_stdio(state: Arc<AppState>) -> Result<()> {
 ///
 /// Returns `None` for notifications (messages without an `id`, including `notifications/initialized`).
 pub async fn handle_jsonrpc_message(msg: Value, state: &Arc<AppState>) -> Option<Value> {
+    handle_jsonrpc_message_with_workspace(msg, state, None).await
+}
+
+/// Process a single parsed JSON-RPC 2.0 message with an optional per-session default workspace.
+pub async fn handle_jsonrpc_message_with_workspace(
+    msg: Value,
+    state: &Arc<AppState>,
+    default_workspace: Option<&Path>,
+) -> Option<Value> {
     let Some(obj) = msg.as_object() else {
         return Some(jsonrpc_error(
             Value::Null,
@@ -119,7 +421,7 @@ pub async fn handle_jsonrpc_message(msg: Value, state: &Arc<AppState>) -> Option
         }
         "ping" => jsonrpc_ok(id, json!({})),
         "tools/list" => jsonrpc_ok(id, json!({ "tools": tool_definitions() })),
-        "tools/call" => handle_tools_call(id, &params, state).await,
+        "tools/call" => handle_tools_call(id, &params, state, default_workspace).await,
         other => jsonrpc_error(id, -32601, format!("Method not found: {other}")),
     };
 
@@ -256,7 +558,12 @@ fn tool_definitions() -> Vec<Value> {
     ]
 }
 
-async fn handle_tools_call(id: Value, params: &Value, state: &Arc<AppState>) -> Value {
+async fn handle_tools_call(
+    id: Value,
+    params: &Value,
+    state: &Arc<AppState>,
+    default_workspace: Option<&Path>,
+) -> Value {
     let Some(tool_name) = params.get("name").and_then(Value::as_str) else {
         return jsonrpc_error(id, -32602, "Invalid params: missing string 'name'");
     };
@@ -266,11 +573,11 @@ async fn handle_tools_call(id: Value, params: &Value, state: &Arc<AppState>) -> 
         .unwrap_or_else(|| json!({}));
 
     let result = match tool_name {
-        "ane_search" => match call_ane_search(&args, state).await {
+        "ane_search" => match call_ane_search(&args, state, default_workspace).await {
             Ok(val) => val,
             Err(msg) => return jsonrpc_error(id, -32602, msg),
         },
-        "ane_index_path" => match call_ane_index_path(&args, state).await {
+        "ane_index_path" => match call_ane_index_path(&args, state, default_workspace).await {
             Ok(val) => val,
             Err(msg) => return jsonrpc_error(id, -32602, msg),
         },
@@ -278,7 +585,7 @@ async fn handle_tools_call(id: Value, params: &Value, state: &Arc<AppState>) -> 
             Ok(val) => val,
             Err(msg) => return jsonrpc_error(id, -32602, msg),
         },
-        "ane_status" => call_ane_status(state).await,
+        "ane_status" => call_ane_status(state, default_workspace).await,
         "ane_audit" => call_ane_audit(state).await,
         other => mcp_tool_error(format!("unknown tool: {other}")),
     };
@@ -289,6 +596,7 @@ async fn handle_tools_call(id: Value, params: &Value, state: &Arc<AppState>) -> 
 async fn call_ane_search(
     args: &Value,
     state: &Arc<AppState>,
+    default_workspace: Option<&Path>,
 ) -> std::result::Result<Value, String> {
     let query = args
         .get("query")
@@ -296,7 +604,10 @@ async fn call_ane_search(
         .ok_or_else(|| "Invalid params: missing required string argument 'query'".to_string())?
         .to_string();
 
-    let workspace = state.resolve_allowed_workspace(args.get("path").and_then(Value::as_str))?;
+    let workspace = state.resolve_allowed_workspace_with_default(
+        args.get("path").and_then(Value::as_str),
+        default_workspace,
+    )?;
 
     let Some(embedder) = state.embedder.clone() else {
         return Ok(mcp_tool_error("no embedding model is loaded"));
@@ -347,13 +658,14 @@ async fn call_ane_search(
 async fn call_ane_index_path(
     args: &Value,
     state: &Arc<AppState>,
+    default_workspace: Option<&Path>,
 ) -> std::result::Result<Value, String> {
     let path_str = args
         .get("path")
         .and_then(Value::as_str)
         .ok_or_else(|| "Invalid params: missing required string argument 'path'".to_string())?;
 
-    let root = state.resolve_allowed_workspace(Some(path_str))?;
+    let root = state.resolve_allowed_workspace_with_default(Some(path_str), default_workspace)?;
 
     let Some(embedder) = state.embedder.clone() else {
         return Ok(mcp_tool_error("no embedding model is loaded"));
@@ -474,7 +786,7 @@ async fn call_ane_audit(state: &Arc<AppState>) -> Value {
     }
 }
 
-async fn call_ane_status(state: &Arc<AppState>) -> Value {
+async fn call_ane_status(state: &Arc<AppState>, default_workspace: Option<&Path>) -> Value {
     let embed_audit = match state.get_or_compute_embed_audit().await {
         Ok(r) => r,
         Err(err) => {
@@ -495,7 +807,9 @@ async fn call_ane_status(state: &Arc<AppState>) -> Value {
         .await
         .unwrap_or_default();
 
-    let workspace = state.default_workspace.clone();
+    let workspace = default_workspace
+        .map(Path::to_path_buf)
+        .or_else(|| state.default_workspace.clone());
     let index_stats = match workspace.clone() {
         Some(ws) => tokio::task::spawn_blocking(move || -> Option<Value> {
             let db_path = default_db_path_for_workspace(&ws);
@@ -510,6 +824,17 @@ async fn call_ane_status(state: &Arc<AppState>) -> Value {
         .unwrap_or(None),
         None => None,
     };
+
+    let allowed_roots: Vec<String> = state
+        .allowed_roots_snapshot()
+        .into_iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let watched_workspaces: Vec<String> = state
+        .watched_workspaces_snapshot()
+        .into_iter()
+        .map(|p| p.display().to_string())
+        .collect();
 
     let payload = json!({
         "device": "Apple Neural Engine",
@@ -537,6 +862,8 @@ async fn call_ane_status(state: &Arc<AppState>) -> Value {
         "gpu": gpu,
         "stats": state.stats.snapshot(),
         "workspace": workspace.map(|p| p.display().to_string()),
+        "allowed_roots": allowed_roots,
+        "watched_workspaces": watched_workspaces,
         "index_stats": index_stats
     });
 

@@ -53,7 +53,8 @@ ane-sidecar up --int8 --open
 
 | Use case | Command or snippet |
 | :--- | :--- |
-| Claude Code, Cursor, Codex, or Trae (MCP) | `ane-sidecar install-mcp --client claude-code --workspace .` (also accepts `cursor`, `codex`, `trae`) |
+| Claude Code, Cursor, Codex, Trae, Antigravity, WorkBuddy, or VS Code (MCP) | `ane-sidecar install-mcp --client all --workspace .` (or pick `antigravity`, `workbuddy`, `codex`, `vscode`, `claude-code`, `cursor`, `trae`) |
+| Agent skill (`SKILL.md`) for Antigravity, WorkBuddy, or Codex | `ane-sidecar install-skill --client all` |
 | OpenAI Python SDK | `OpenAI(base_url="http://127.0.0.1:8765/v1", api_key="local").embeddings.create(model="bge-small-en-v1.5-ane4d", input="hello")` |
 | CLI search, monitor, and audit | `ane-sidecar search "MLComputePlan" --path .`, `ane-sidecar top`, `ane-sidecar audit` |
 
@@ -242,7 +243,7 @@ Homebrew formula: [`packaging/homebrew/ane-sidecar.rb`](packaging/homebrew/ane-s
 
 ### Security defaults
 
-The server binds to `127.0.0.1:8765` with localhost CORS and `Host` checks enabled. Pass `--allow-root <dir>` to restrict `/v1/search` and MCP file or index access to specific directories. Stdio MCP (`ane-sidecar mcp`) is always on; HTTP `POST /mcp` stays off unless you pass `--enable-http-mcp --auth-token <token>`. `ane-sidecar pull` verifies `SHA256SUMS.txt` automatically, and custom `--url` downloads without `--sha256 <hex>` require `--allow-unverified`.
+The server binds to `127.0.0.1:8765` with localhost CORS and `Host` checks enabled. By default, `ane-sidecar mcp` connects as a thin stdio proxy over an owner-only (`0600`) Unix domain socket (`~/.ane-sidecar/daemon.sock`) to a single shared daemon (auto-starting it in the background when missing) so multiple IDE windows and agents share one loaded model, batcher, and per-workspace file watcher. Pass `--standalone` for an isolated in-process MCP server. Pass `--allow-root <dir>` to restrict `/v1/search` and MCP file or index access to specific directories. Stdio MCP (`ane-sidecar mcp`) is always on; HTTP `POST /mcp` stays off unless you pass `--enable-http-mcp --auth-token <token>`. `ane-sidecar pull` verifies `SHA256SUMS.txt` automatically, and custom `--url` downloads without `--sha256 <hex>` require `--allow-unverified`.
 
 ## Documentation
 
