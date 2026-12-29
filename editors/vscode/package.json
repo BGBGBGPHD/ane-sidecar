@@ -1,0 +1,103 @@
+{
+  "name": "ane-sidecar",
+  "displayName": "ANE-Sidecar (Apple Neural Engine)",
+  "description": "Zero-GPU Apple Neural Engine semantic search, context packing, similar-code lookup, and cross-agent shared memory for VS Code.",
+  "version": "0.1.0",
+  "publisher": "ane-sidecar",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/BGBGBGPHD/ane-sidecar"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other",
+    "Machine Learning"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./src/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "aneSidecar.semanticSearch",
+        "title": "ANE-Sidecar: Semantic Search"
+      },
+      {
+        "command": "aneSidecar.packContext",
+        "title": "ANE-Sidecar: Pack Context to Clipboard"
+      },
+      {
+        "command": "aneSidecar.findSimilar",
+        "title": "ANE-Sidecar: Find Similar Code"
+      },
+      {
+        "command": "aneSidecar.recallMemory",
+        "title": "ANE-Sidecar: Recall Shared Memory"
+      },
+      {
+        "command": "aneSidecar.rememberNote",
+        "title": "ANE-Sidecar: Remember Note or Selection"
+      },
+      {
+        "command": "aneSidecar.openDashboard",
+        "title": "ANE-Sidecar: Open Web Dashboard"
+      },
+      {
+        "command": "aneSidecar.showAudit",
+        "title": "ANE-Sidecar: Show MLComputePlan Audit"
+      },
+      {
+        "command": "aneSidecar.startDaemon",
+        "title": "ANE-Sidecar: Start Shared Daemon"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "when": "editorHasSelection",
+          "command": "aneSidecar.findSimilar",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "ANE-Sidecar",
+      "properties": {
+        "aneSidecar.binaryPath": {
+          "type": "string",
+          "default": "ane-sidecar",
+          "description": "Path to the ane-sidecar binary."
+        },
+        "aneSidecar.socketPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional override for the shared Unix domain socket path (defaults to ~/.ane-sidecar/daemon.sock)."
+        },
+        "aneSidecar.dashboardUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8765/dashboard",
+          "description": "Local web dashboard URL."
+        },
+        "aneSidecar.autoStartDaemon": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically spawn the shared ane-sidecar daemon if its socket is not running."
+        },
+        "aneSidecar.statusBarPollSeconds": {
+          "type": "number",
+          "default": 15,
+          "minimum": 5,
+          "description": "Polling interval in seconds for status bar ANE/GPU telemetry."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test test/udsClient.test.js",
+    "check": "node --check src/udsClient.js && node --check src/extension.js"
+  }
+}

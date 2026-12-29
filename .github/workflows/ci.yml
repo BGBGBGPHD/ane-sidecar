@@ -61,12 +61,21 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Check Python and shell syntax
+      - name: Check Python, shell, JSON, and VS Code extension
         run: |
           python3 --version
           python3 -m py_compile converter/*.py bench/*.py
           sh -n scripts/install.sh
           bash -n scripts/install.sh
+          sh -n plugins/ane-sidecar/scripts/session_register.sh
+          python3 -c '
+          import json, glob
+          for p in sorted(glob.glob("plugins/ane-sidecar/*.json") + ["editors/vscode/package.json"]):
+              json.load(open(p, encoding="utf-8"))
+              print("JSON OK:", p)
+          '
+          node --check editors/vscode/src/udsClient.js editors/vscode/src/extension.js
+          node --test editors/vscode/test/udsClient.test.js
 
   live-model-smoke:
     name: Live model smoke test (on demand)

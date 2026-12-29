@@ -336,6 +336,14 @@ enum Commands {
         dry_run: bool,
     },
 
+    /// Install the native Antigravity plugin bundle (MCP + Skill + Rules + SessionStart hook) to ~/.gemini/config/plugins/ane-sidecar/.
+    InstallPlugin {
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+
     /// Embed an image file on the Apple Neural Engine using CLIP.
     EmbedImage {
         path: PathBuf,
@@ -752,6 +760,8 @@ async fn main() -> Result<()> {
         } => cmd_install_mcp(client, workspace, dry_run),
 
         Commands::InstallSkill { client, dry_run } => cmd_install_skill(client, dry_run),
+
+        Commands::InstallPlugin { workspace, dry_run } => cmd_install_plugin(workspace, dry_run),
 
         Commands::EmbedImage {
             path,
@@ -4444,6 +4454,154 @@ fn cmd_install_skill(client: SkillClient, dry_run: bool) -> Result<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Antigravity native plugin installer (`ane-sidecar install-plugin`)
+// ---------------------------------------------------------------------------
+
+fn render_plugin_json() -> String {
+    let val = json!({
+        "name": "ane-sidecar",
+        "description": "Apple Neural Engine hybrid semantic search, token-budget context packer, cross-agent shared memory, and multimodal image search (0 GPU ops).",
+        "author": {
+            "name": "ANE-Sidecar Contributors",
+            "url": "https://github.com/BGBGBGPHD/ane-sidecar"
+        },
+        "homepage": "https://github.com/BGBGBGPHD/ane-sidecar",
+        "repository": {
+            "type": "git",
+            "url": "https://github.com/BGBGBGPHD/ane-sidecar"
+        }
+    });
+    let mut s = serde_json::to_string_pretty(&val).expect("plugin.json serializable");
+    s.push('\n');
+    s
+}
+
+fn render_plugin_mcp_config(exe: &Path, workspace: Option<&Path>) -> String {
+    let mut args = vec!["mcp".to_string()];
+    if let Some(ws) = workspace {
+        args.push("--workspace".to_string());
+        args.push(ws.display().to_string());
+    }
+    let val = json!({
+        "mcpServers": {
+            "ane-sidecar": {
+                "command": exe.display().to_string(),
+                "args": args
+            }
+        }
+    });
+    let mut s = serde_json::to_string_pretty(&val).expect("mcp_config.json serializable");
+    s.push('\n');
+    s
+}
+
+fn render_plugin_hooks_json() -> &'static str {
+    include_str!("../../../plugins/ane-sidecar/hooks.json")
+}
+
+fn render_plugin_session_register_sh() -> &'static str {
+    include_str!("../../../plugins/ane-sidecar/scripts/session_register.sh")
+}
+
+fn render_plugin_rules_agents_md() -> &'static str {
+    include_str!("../../../plugins/ane-sidecar/rules/AGENTS.md")
+}
+
+fn install_plugin_files(
+    plugin_dir: &Path,
+    exe: &Path,
+    workspace: Option<&Path>,
+    dry_run: bool,
+) -> Result<Vec<PathBuf>> {
+    let files: Vec<(PathBuf, String, bool)> = vec![
+        (plugin_dir.join("plugin.json"), render_plugin_json(), false),
+        (
+            plugin_dir.join("mcp_config.json"),
+            render_plugin_mcp_config(exe, workspace),
+            false,
+        ),
+        (
+            plugin_dir.join("hooks.json"),
+            render_plugin_hooks_json().to_string(),
+            false,
+        ),
+        (
+            plugin_dir.join("scripts").join("session_register.sh"),
+            render_plugin_session_register_sh().to_string(),
+            true,
+        ),
+        (
+            plugin_dir.join("rules").join("AGENTS.md"),
+            render_plugin_rules_agents_md().to_string(),
+            false,
+        ),
+        (
+            plugin_dir
+                .join("skills")
+                .join("ane-sidecar")
+                .join("SKILL.md"),
+            render_ane_sidecar_skill_md().to_string(),
+            false,
+        ),
+    ];
+
+    let mut paths = Vec::with_capacity(files.len());
+    for (dest, content, executable) in files {
+        if dry_run {
+            println!("# Dry run (plugin): would write {}", dest.display());
+        } else {
+            write_file_atomic(&dest, &content)?;
+            #[cfg(unix)]
+            if executable {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&dest, fs::Permissions::from_mode(0o755))
+                    .with_context(|| format!("failed to chmod 0755 {}", dest.display()))?;
+            }
+            #[cfg(not(unix))]
+            let _ = executable;
+        }
+        paths.push(dest);
+    }
+    Ok(paths)
+}
+
+fn cmd_install_plugin(workspace: Option<PathBuf>, dry_run: bool) -> Result<()> {
+    let raw_exe = std::env::current_exe().context("failed to resolve current executable path")?;
+    let exe = fs::canonicalize(&raw_exe).unwrap_or(raw_exe);
+    let canon_ws = match workspace {
+        Some(raw) => Some(
+            fs::canonicalize(&raw)
+                .with_context(|| format!("workspace path does not exist: {}", raw.display()))?,
+        ),
+        None => None,
+    };
+
+    let plugin_dir = home_dir()?
+        .join(".gemini")
+        .join("config")
+        .join("plugins")
+        .join("ane-sidecar");
+    let paths = install_plugin_files(&plugin_dir, &exe, canon_ws.as_deref(), dry_run)?;
+    if !dry_run {
+        println!(
+            "Installed Antigravity native plugin to {} ({} files).",
+            plugin_dir.display(),
+            paths.len()
+        );
+        println!(
+            "Note: Open Customizations / Plugins in Antigravity (or restart) to load/enable 'ane-sidecar'."
+        );
+    } else {
+        println!(
+            "# Dry run: would install {} files into {}",
+            paths.len(),
+            plugin_dir.display()
+        );
+    }
+    Ok(())
+}
+
 fn extract_ane_op_pct(manifest: &ModelManifest) -> Option<f64> {
     let plan = manifest.compute_plan.as_ref()?;
     plan.get("ane_op_pct").and_then(Value::as_f64)
@@ -5365,5 +5523,55 @@ mod tests {
             skill_install_path(home, SkillClient::Codex),
             home.join(".codex/skills/ane-sidecar/SKILL.md")
         );
+    }
+
+    #[test]
+    fn install_plugin_files_creates_valid_antigravity_bundle() {
+        let dir = std::env::temp_dir().join(format!("ane-plugin-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let plugin_dir = dir.join("ane-sidecar");
+        let exe = Path::new("/usr/local/bin/ane-sidecar");
+        let ws = Path::new("/tmp/sample-ws");
+
+        let paths = install_plugin_files(&plugin_dir, exe, Some(ws), false).unwrap();
+        assert_eq!(paths.len(), 6);
+
+        let pj: Value =
+            serde_json::from_str(&fs::read_to_string(plugin_dir.join("plugin.json")).unwrap())
+                .unwrap();
+        assert_eq!(pj["name"], "ane-sidecar");
+
+        let mc: Value =
+            serde_json::from_str(&fs::read_to_string(plugin_dir.join("mcp_config.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            mc["mcpServers"]["ane-sidecar"]["command"],
+            "/usr/local/bin/ane-sidecar"
+        );
+        assert_eq!(
+            mc["mcpServers"]["ane-sidecar"]["args"],
+            json!(["mcp", "--workspace", "/tmp/sample-ws"])
+        );
+
+        let hj: Value =
+            serde_json::from_str(&fs::read_to_string(plugin_dir.join("hooks.json")).unwrap())
+                .unwrap();
+        assert!(hj["ane-sidecar-session-register"]["SessionStart"].is_array());
+        assert_eq!(hj["ane-sidecar-post-edit"]["enabled"], false);
+        assert!(plugin_dir.join("rules/AGENTS.md").is_file());
+        assert!(plugin_dir.join("skills/ane-sidecar/SKILL.md").is_file());
+        assert!(plugin_dir.join("scripts/session_register.sh").is_file());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(plugin_dir.join("scripts/session_register.sh"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_ne!(mode & 0o111, 0, "session_register.sh must be executable");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

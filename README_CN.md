@@ -55,6 +55,8 @@ ane-sidecar up --int8 --open
 | :--- | :--- |
 | Claude Code、Cursor、Codex、Trae、Antigravity、WorkBuddy、VS Code（MCP） | `ane-sidecar install-mcp --client all --workspace .`（也可单独指定 `antigravity`、`workbuddy`、`codex`、`vscode`、`claude-code`、`cursor`、`trae`） |
 | Antigravity、WorkBuddy、Codex 共享 Skill（`SKILL.md`） | `ane-sidecar install-skill --client all` |
+| Antigravity 原生 Plugin（MCP + Skill + Rules + Hook） | `ane-sidecar install-plugin`（源码在 [`plugins/ane-sidecar/`](plugins/ane-sidecar/)） |
+| VS Code 轻量扩展（零外部依赖） | `code --extensionDevelopmentPath=editors/vscode`（说明见 [`editors/vscode/README.md`](editors/vscode/README.md)） |
 | OpenAI Python SDK | `OpenAI(base_url="http://127.0.0.1:8765/v1", api_key="local").embeddings.create(model="bge-small-en-v1.5-ane4d", input="hello")` |
 | 命令行检索、监控、审计 | `ane-sidecar search "MLComputePlan" --path .`、`ane-sidecar top`、`ane-sidecar audit` |
 

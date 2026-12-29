@@ -55,6 +55,8 @@ ane-sidecar up --int8 --open
 | :--- | :--- |
 | Claude Code, Cursor, Codex, Trae, Antigravity, WorkBuddy, or VS Code (MCP) | `ane-sidecar install-mcp --client all --workspace .` (or pick `antigravity`, `workbuddy`, `codex`, `vscode`, `claude-code`, `cursor`, `trae`) |
 | Agent skill (`SKILL.md`) for Antigravity, WorkBuddy, or Codex | `ane-sidecar install-skill --client all` |
+| Antigravity native plugin (MCP + Skill + Rules + hook) | `ane-sidecar install-plugin` (source bundle in [`plugins/ane-sidecar/`](plugins/ane-sidecar/)) |
+| VS Code lightweight extension (zero dependencies) | `code --extensionDevelopmentPath=editors/vscode` (see [`editors/vscode/README.md`](editors/vscode/README.md)) |
 | OpenAI Python SDK | `OpenAI(base_url="http://127.0.0.1:8765/v1", api_key="local").embeddings.create(model="bge-small-en-v1.5-ane4d", input="hello")` |
 | CLI search, monitor, and audit | `ane-sidecar search "MLComputePlan" --path .`, `ane-sidecar top`, `ane-sidecar audit` |
 

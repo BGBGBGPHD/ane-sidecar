@@ -1,0 +1,26 @@
+{
+  "ane-sidecar-session-register": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./scripts/session_register.sh",
+        "timeout": 5
+      }
+    ]
+  },
+  "ane-sidecar-post-edit": {
+    "enabled": false,
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./scripts/session_register.sh",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "ane-sidecar",
+  "description": "Apple Neural Engine hybrid semantic search, token-budget context packer, cross-agent shared memory, and multimodal image search (0 GPU ops).",
+  "author": {
+    "name": "ANE-Sidecar Contributors",
+    "url": "https://github.com/BGBGBGPHD/ane-sidecar"
+  },
+  "homepage": "https://github.com/BGBGBGPHD/ane-sidecar",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/BGBGBGPHD/ane-sidecar"
+  }
+}
