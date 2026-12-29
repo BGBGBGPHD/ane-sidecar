@@ -239,7 +239,16 @@ By default, `ane-sidecar mcp` runs as a thin stdio proxy over an owner-only (`06
 
 ### Using ane-sidecar in an agent harness
 
-Connecting the MCP server gives an agent access to the tools; prompt rules and session hooks determine whether it actually cuts wasted context reads and repeats fewer mistakes.
+Connecting the MCP server gives an agent access to the tools; prompt rules and session hooks determine how much work moves off the LLM loop and onto the local ANE. In practice, this gives a harness six concrete advantages:
+
+- `ane_pack_context` cuts exploratory tool turns and raises context density by replacing repeated `grep` and full-file read loops with one token-budgeted call that merges adjacent spans, hydrates exact lines from disk, and attaches relevant project memories.
+- `ane_rerank` and `POST /v1/rerank` filter noisy candidate sets from docs, issues, logs, or web fetches in milliseconds on the ANE before spending LLM input tokens.
+- `ane_remember` and `ane_recall` share `~/.ane-sidecar/memories.db` locally across Antigravity, WorkBuddy, Codex, and VS Code, loading lessons by semantic relevance on demand instead of growing static prompt files on every turn.
+- `ane_find_similar` locates structurally similar code with different variable names that regex misses, helping agents reuse existing helpers and spot parallel branches that need the same fix.
+- Multiple IDE windows and concurrent subagents share one model and file watcher over `~/.ane-sidecar/daemon.sock`, while ANE execution (`0` GPU ops, `0.12` to `0.41 W` GPU power) leaves the Metal GPU available for local LLMs.
+- `ane_search_images` narrows down local screenshots or mockups with lazily loaded CLIP before passing images to a vision model.
+
+Keep `rg` for exact symbol names, config keys, and exhaustive literal references. `ane-sidecar` covers the semantic retrieval, context packing, reranking, similarity lookup, and cross-agent memory layers alongside it.
 
 | Harness phase | Recommended call | Effect |
 | :--- | :--- | :--- |

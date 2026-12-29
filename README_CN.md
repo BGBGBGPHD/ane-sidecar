@@ -238,7 +238,16 @@ Homebrew Formula 在 [`packaging/homebrew/ane-sidecar.rb`](packaging/homebrew/an
 
 ### 在 Agent Harness 中高效调用
 
-只把 MCP 接上去还不够。在系统提示词、`AGENTS.md` / `CLAUDE.md` 或会话 hook 里约定调用时机，才能减少无效读文件，并把经验跨会话留下来。
+只把 MCP 接上去还不够。在系统提示词、`AGENTS.md` / `CLAUDE.md` 或会话 hook 里约定调用时机，才能把检索、降噪、上下文组装和记忆召回从昂贵的大模型循环里剥离出来，放到本地 ANE 上处理。这对 Harness 主要有六个实际好处：
+
+- `ane_pack_context` 减少多轮探索调用，提高上下文信噪比。面对陌生模块时，一次调用就在本地完成混合检索、相邻片段合并、磁盘精确行号回读，并把代码和相关项目记忆严格限制在 `max_tokens` 内，替代反复 `grep` 和整文件盲读。
+- `ane_rerank` 和 `POST /v1/rerank` 在 ANE 上以毫秒级成本对文档、Issue、日志或网页等外部候选做本地精排，只把最相关的几条送进大模型，省掉输入 token 并减少长上下文干扰。
+- `ane_remember` 和 `ane_recall` 通过本地 `~/.ane-sidecar/memories.db` 在 Antigravity、WorkBuddy、Codex 和 VS Code 之间共享经验，按当前任务语义按需召回，避免把所有规则不断堆进静态系统提示词。
+- `ane_find_similar` 能找出变量名和写法不同、但语义相似的代码，regex 很难覆盖这类场景，适合写新函数前查重以及修 Bug 时排查漏改的平行分支。
+- 多个 IDE 窗口和并发子 Agent 通过 `~/.ane-sidecar/daemon.sock` 复用同一个常驻守护进程、模型内存和文件监听，同时 ANE 推理（`0` GPU 算子，GPU 功耗 `0.12` 到 `0.41 W`）不和 Ollama、MLX 等本地大模型抢 Metal GPU。
+- `ane_search_images` 用按需懒加载的 CLIP 先从本地目录筛出相关截图或设计稿，避免把整个目录的图片都喂给视觉模型。
+
+查精确符号名、配置键或全部字面引用时，继续用 `rg` 最快最准。`ane-sidecar` 负责补上概念检索、预算内打包、精排降噪、相似代码和跨 Agent 记忆这一层。
 
 | 任务阶段 | 建议调用 | 作用 |
 | :--- | :--- | :--- |
