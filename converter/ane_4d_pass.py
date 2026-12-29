@@ -643,6 +643,7 @@ def export_reranker_4d(
     baseline_3d_dir: Path | None = None,
     out_json: Path | None = None,
     s512_batch_sizes: tuple[int, ...] = (4,),
+    bench_iters: int | None = None,
 ) -> dict[str, Any]:
     import coremltools as ct
     import numpy as np
@@ -776,8 +777,12 @@ def export_reranker_4d(
             fn_name = f"b{bs}_s{seq_len}"
             shape_key = f"{bs}x{seq_len}"
             ver_key = str(seq_len) if bs == 1 else shape_key
-            warmup = 15
-            iters = 100 if seq_len <= 128 else 40
+            if bench_iters is not None:
+                warmup = min(1, max(0, bench_iters))
+                iters = max(1, bench_iters)
+            else:
+                warmup = 15
+                iters = 100 if seq_len <= 128 else 40
 
             ids_np, mask_np = _tok_batch(bs, seq_len)
             mb_np = _attention_mask_to_bias(mask_np, np.float16)
@@ -983,6 +988,7 @@ def export_embedding_4d(
     out_json: Path | None = None,
     s512_batch_sizes: tuple[int, ...] = (4,),
     query_prefix: str | None = None,
+    bench_iters: int | None = None,
 ) -> dict[str, Any]:
     import coremltools as ct
     import numpy as np
@@ -1129,8 +1135,12 @@ def export_embedding_4d(
             fn_name = f"b{bs}_s{seq_len}"
             shape_key = f"{bs}x{seq_len}"
             ver_key = str(seq_len) if bs == 1 else shape_key
-            warmup = 15
-            iters = 100 if seq_len <= 128 else 40
+            if bench_iters is not None:
+                warmup = min(1, max(0, bench_iters))
+                iters = max(1, bench_iters)
+            else:
+                warmup = 15
+                iters = 100 if seq_len <= 128 else 40
 
             ids_np, mask_np = _tok_batch(bs, seq_len)
             mb_np = _attention_mask_to_bias(mask_np, np.float16)
@@ -1417,6 +1427,7 @@ if __name__ == "__main__":
     parser.add_argument("--no-local-files-only", action="store_false", dest="local_files_only")
     parser.add_argument("--baseline-3d-dir", default=None)
     parser.add_argument("--query-prefix", default=None, help="Optional query prefix saved into model_manifest.json (defaults to official BGE prefixes when known).")
+    parser.add_argument("--bench-iters", type=int, default=None, help="Override per-shape benchmark iteration count (uses warmup=min(1, N)).")
     parser.add_argument("--verify-only", action="store_true")
     args = parser.parse_args()
 
@@ -1461,6 +1472,7 @@ if __name__ == "__main__":
                 baseline_3d_dir=baseline_dir,
                 out_json=out_json_path,
                 s512_batch_sizes=s512_batch_sizes,
+                bench_iters=args.bench_iters,
             )
         else:
             if args.pooling == "auto":
@@ -1482,4 +1494,5 @@ if __name__ == "__main__":
                 out_json=out_json_path,
                 s512_batch_sizes=s512_batch_sizes,
                 query_prefix=args.query_prefix,
+                bench_iters=args.bench_iters,
             )

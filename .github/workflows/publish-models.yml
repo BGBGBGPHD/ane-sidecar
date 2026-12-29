@@ -1,0 +1,111 @@
+name: Publish Models
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag for pre-converted CoreML bundles"
+        required: false
+        default: "models-v1"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish-models:
+    name: Export, package, and upload CoreML ANE bundles
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install converter dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install \
+            "coremltools>=8.0" \
+            "torch>=2.2,<2.8" \
+            "transformers>=4.40" \
+            "numpy>=1.26" \
+            "pyyaml>=6.0" \
+            "huggingface_hub>=0.23"
+
+      - name: Export 6 starter and Chinese 4D models
+        run: |
+          set -euo pipefail
+          mkdir -p models_out
+          python converter/ane_4d_pass.py \
+            --model BAAI/bge-small-en-v1.5 \
+            --out-dir models_out/bge-small-en-v1.5-ane4d \
+            --s512-batches "" \
+            --bench-iters 1 \
+            --no-local-files-only
+          python converter/ane_4d_pass.py \
+            --model cross-encoder/ms-marco-MiniLM-L-6-v2 \
+            --out-dir models_out/ms-marco-minilm-l6-ane4d \
+            --s512-batches "" \
+            --bench-iters 1 \
+            --no-local-files-only
+          python converter/convert.py \
+            --model bge-small-en-v1.5-int8 \
+            --batch-sizes 1,8 \
+            --out-dir models_out
+          python converter/ane_4d_pass.py \
+            --model sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2 \
+            --out-dir models_out/paraphrase-multilingual-minilm-ane4d \
+            --s512-batches "" \
+            --bench-iters 1 \
+            --no-local-files-only
+          python converter/ane_4d_pass.py \
+            --model BAAI/bge-small-zh-v1.5 \
+            --out-dir models_out/bge-small-zh-v1.5-ane4d \
+            --s512-batches "" \
+            --bench-iters 1 \
+            --no-local-files-only
+          python converter/ane_4d_pass.py \
+            --model BAAI/bge-reranker-base \
+            --out-dir models_out/bge-reranker-base-ane4d \
+            --s512-batches "" \
+            --bench-iters 1 \
+            --no-local-files-only
+
+      - name: Package deterministic release tarballs
+        run: |
+          set -euo pipefail
+          python converter/publish_hf.py \
+            --package-only \
+            --models-dir models_out \
+            --models bge-small-en-v1.5-ane4d,ms-marco-minilm-l6-ane4d,bge-small-en-v1.5-int8,paraphrase-multilingual-minilm-ane4d,bge-small-zh-v1.5-ane4d,bge-reranker-base-ane4d \
+            --out-dir dist/models-v1
+          ls -lh dist/models-v1/
+          cat dist/models-v1/SHA256SUMS.txt
+
+      - name: Create or update GitHub Release and upload assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release create "${RELEASE_TAG}" \
+              --target main \
+              --title "Pre-converted ANE 4D CoreML Models (${RELEASE_TAG})" \
+              --notes-file dist/models-v1/README.md \
+              --latest=false
+          fi
+          gh release upload "${RELEASE_TAG}" \
+            dist/models-v1/*.tar.gz \
+            dist/models-v1/SHA256SUMS.txt \
+            dist/models-v1/registry.json \
+            --clobber
+          gh release edit "${RELEASE_TAG}" \
+            --notes-file dist/models-v1/README.md \
+            --latest=false
+          gh release view "${RELEASE_TAG}" --json tagName,isLatest,assets
