@@ -99,6 +99,16 @@ const MODEL_CATALOG: &[ModelCatalogEntry] = &[
         description: "4D Conv2d channels-first multilingual embedding model covering 50+ languages (FP16, 384-d).",
     },
     ModelCatalogEntry {
+        name: "bge-small-zh-v1.5-ane4d",
+        hf_id: "BAAI/bge-small-zh-v1.5",
+        kind: "embedding",
+        dim: 512,
+        max_length: 512,
+        quantize: "fp16",
+        approx_size_mb: 47,
+        description: "Recommended Chinese 4D Conv2d retrieval embedder (FP16, 512-d, official Chinese query prefix).",
+    },
+    ModelCatalogEntry {
         name: "bge-reranker-base-ane4d",
         hf_id: "BAAI/bge-reranker-base",
         kind: "reranker",

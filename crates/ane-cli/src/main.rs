@@ -67,7 +67,7 @@ enum Commands {
         /// Workspace directory to index and watch (pass --no-watch to skip).
         #[arg(default_value = ".")]
         workspace: PathBuf,
-        /// Use Chinese/multilingual 4D model (`paraphrase-multilingual-minilm-ane4d`).
+        /// Use Chinese 4D retrieval stack (`bge-small-zh-v1.5-ane4d` + `bge-reranker-base-ane4d`).
         #[arg(long)]
         zh: bool,
         /// Use compact W8A16 INT8 English embedder (`bge-small-en-v1.5-int8`, ~35 MB).
@@ -390,6 +390,90 @@ fn list_models_with_dir(model_dir: Option<&Path>) -> Result<Vec<(PathBuf, ModelM
         Some(root) => list_models_in_dir(root),
         None => list_local_models(),
     }
+}
+
+fn try_attach_short_router(
+    stateful: StatefulAneEmbedder,
+    target: ComputeTarget,
+    model_dir: Option<&Path>,
+) -> StatefulAneEmbedder {
+    let disabled = std::env::var("ANE_SIDECAR_DISABLE_SHORT_ROUTER")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+    if disabled {
+        info!(
+            stateful_model = %stateful.manifest().name,
+            "short-text fast-path router disabled via ANE_SIDECAR_DISABLE_SHORT_ROUTER"
+        );
+        return stateful;
+    }
+
+    let candidates = match list_models_with_dir(model_dir) {
+        Ok(models) => models,
+        Err(err) => {
+            warn!(error = %err, "failed to scan local models for short-text router");
+            return stateful;
+        }
+    };
+
+    let mut best: Option<(usize, String, PathBuf)> = None;
+    for (dir, manifest) in candidates {
+        if StatefulAneEmbedder::is_stateful_manifest(&dir) {
+            continue;
+        }
+        if let Ok(short_max) =
+            StatefulAneEmbedder::check_short_router_compat(stateful.manifest(), &manifest)
+        {
+            let replace = match &best {
+                None => true,
+                Some((best_max, best_name, _)) => {
+                    short_max > *best_max || (short_max == *best_max && manifest.name < *best_name)
+                }
+            };
+            if replace {
+                best = Some((short_max, manifest.name, dir));
+            }
+        }
+    }
+
+    let Some((short_max, short_name, best_dir)) = best else {
+        return stateful;
+    };
+
+    let short = match AneEmbedder::load(&best_dir, target) {
+        Ok(short) => Arc::new(short),
+        Err(err) => {
+            warn!(
+                stateful_model = %stateful.manifest().name,
+                short_router_model = %short_name,
+                error = %err,
+                "failed to load short-text router; using stateful model for all lengths"
+            );
+            return stateful;
+        }
+    };
+
+    let mut stateful = stateful;
+    let stateful_name = stateful.manifest().name.clone();
+    match stateful.attach_short_router(short) {
+        Ok(()) => {
+            info!(
+                stateful_model = %stateful_name,
+                short_router_model = %short_name,
+                max_tokens = short_max,
+                "attached short-text fast-path router to stateful embedder"
+            );
+        }
+        Err(err) => {
+            warn!(
+                stateful_model = %stateful_name,
+                short_router_model = %short_name,
+                error = %err,
+                "failed to attach short-text router; continuing without it"
+            );
+        }
+    }
+    stateful
 }
 
 fn load_embedder(
@@ -733,7 +817,7 @@ fn resolve_optional_rerank_model(
 
 fn select_up_models(zh: bool, int8: bool, no_rerank: bool) -> (&'static str, Option<&'static str>) {
     let embed = if zh {
-        "paraphrase-multilingual-minilm-ane4d"
+        "bge-small-zh-v1.5-ane4d"
     } else if int8 {
         "bge-small-en-v1.5-int8"
     } else {
@@ -741,6 +825,8 @@ fn select_up_models(zh: bool, int8: bool, no_rerank: bool) -> (&'static str, Opt
     };
     let rerank = if no_rerank {
         None
+    } else if zh {
+        Some("bge-reranker-base-ane4d")
     } else {
         Some(PREFERRED_4D_RERANK_MODEL)
     };
@@ -910,12 +996,18 @@ async fn cmd_serve(opts: ServeOptions, model_dir: Option<&Path>) -> Result<()> {
                 "--watch workspace indexing requires a standard bucketed embedder; stateful model '{embed_name}' supports HTTP /v1/embeddings only"
             );
         }
-        let stateful = Arc::new(StatefulAneEmbedder::load(&embed_dir, target)?);
+        let stateful = Arc::new(try_attach_short_router(
+            StatefulAneEmbedder::load(&embed_dir, target)?,
+            target,
+            model_dir,
+        ));
         info!(
             model = %stateful.manifest().name,
             max_seq_len = stateful.max_seq_len(),
             chunk_size = stateful.chunk_size(),
             stages = stateful.stage_count(),
+            short_router = stateful.short_router_model_name().unwrap_or("none"),
+            short_router_max_tokens = stateful.short_router_max_tokens().unwrap_or(0),
             max_batch = 8,
             "loaded stateful MLState embedder for HTTP /v1/embeddings (single-concurrency Mutex)"
         );
@@ -1199,7 +1291,21 @@ fn cmd_embed(
     let target: ComputeTarget = compute.parse()?;
     let resolved_dir = resolve_model_with_dir(&model, model_dir)?;
     if StatefulAneEmbedder::is_stateful_manifest(&resolved_dir) {
-        let embedder = StatefulAneEmbedder::load(&resolved_dir, target)?;
+        let embedder = try_attach_short_router(
+            StatefulAneEmbedder::load(&resolved_dir, target)?,
+            target,
+            model_dir,
+        );
+        let short_router_json = match (
+            embedder.short_router_model_name(),
+            embedder.short_router_max_tokens(),
+        ) {
+            (Some(name), Some(max_tokens)) => json!({
+                "model": name,
+                "max_tokens": max_tokens
+            }),
+            _ => Value::Null,
+        };
         let start = Instant::now();
         let mut outputs = Vec::with_capacity(texts.len());
         for t in &texts {
@@ -1227,6 +1333,7 @@ fn cmd_embed(
                     "object": "list",
                     "model": model,
                     "mode": "stateful_mlstate",
+                    "short_router": short_router_json,
                     "compute_target": target.to_string(),
                     "elapsed_ms": elapsed_ms,
                     "data": data,
@@ -4622,10 +4729,7 @@ mod tests {
         );
         assert_eq!(
             select_up_models(true, false, false),
-            (
-                "paraphrase-multilingual-minilm-ane4d",
-                Some(PREFERRED_4D_RERANK_MODEL)
-            )
+            ("bge-small-zh-v1.5-ane4d", Some("bge-reranker-base-ane4d"))
         );
         assert_eq!(
             select_up_models(false, true, false),
@@ -4633,7 +4737,7 @@ mod tests {
         );
         assert_eq!(
             select_up_models(true, true, true),
-            ("paraphrase-multilingual-minilm-ane4d", None)
+            ("bge-small-zh-v1.5-ane4d", None)
         );
     }
 }

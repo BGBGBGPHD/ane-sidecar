@@ -38,9 +38,15 @@ TaskMode = Literal["auto", "embedding", "reranker"]
 
 PINNED_REVISIONS: dict[str, str] = {
     "BAAI/bge-small-en-v1.5": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
+    "BAAI/bge-small-zh-v1.5": "7999e1d3359715c523056ef9478215996d62a620",
     "cross-encoder/ms-marco-MiniLM-L-6-v2": "233902d25c440f23af6f7d6e94d2946bac0bee0a",
     "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2": "86741b4e3f5cb7765a600d3a3d55a0f6a6cb443d",
     "BAAI/bge-reranker-base": "2cfc18c9415c912f9d8155881c133215df768a70",
+}
+
+DEFAULT_QUERY_PREFIXES: dict[str, str] = {
+    "BAAI/bge-small-en-v1.5": "Represent this sentence for searching relevant passages: ",
+    "BAAI/bge-small-zh-v1.5": "为这个句子生成表示以用于检索相关文章：",
 }
 
 _ROBERTA_MODEL_TYPES = {"roberta", "xlm-roberta", "camembert"}
@@ -976,6 +982,7 @@ def export_embedding_4d(
     baseline_3d_dir: Path | None = None,
     out_json: Path | None = None,
     s512_batch_sizes: tuple[int, ...] = (4,),
+    query_prefix: str | None = None,
 ) -> dict[str, Any]:
     import coremltools as ct
     import numpy as np
@@ -1215,7 +1222,7 @@ def export_embedding_4d(
             "buckets": buckets,
             "max_length": max(buckets),
             "normalize": normalize,
-            "query_prefix": None,
+            "query_prefix": query_prefix if query_prefix is not None else DEFAULT_QUERY_PREFIXES.get(hf_id),
             "model_file": "model.mlpackage",
             "tokenizer_file": "tokenizer.json",
             "shape_mode": "multifunction",
@@ -1409,6 +1416,7 @@ if __name__ == "__main__":
     parser.add_argument("--local-files-only", action="store_true", default=True)
     parser.add_argument("--no-local-files-only", action="store_false", dest="local_files_only")
     parser.add_argument("--baseline-3d-dir", default=None)
+    parser.add_argument("--query-prefix", default=None, help="Optional query prefix saved into model_manifest.json (defaults to official BGE prefixes when known).")
     parser.add_argument("--verify-only", action="store_true")
     args = parser.parse_args()
 
@@ -1473,4 +1481,5 @@ if __name__ == "__main__":
                 baseline_3d_dir=baseline_dir,
                 out_json=out_json_path,
                 s512_batch_sizes=s512_batch_sizes,
+                query_prefix=args.query_prefix,
             )

@@ -1,0 +1,127 @@
+{
+  "benchmark": "stateful_short_text_router_http_m4",
+  "stateful_model": "qwen3-embedding-0.6b-8k-fp16",
+  "short_router_model": "qwen3-embedding-0.6b-int8",
+  "short_router_max_tokens": 1024,
+  "machine": "Apple M4 (16 GB)",
+  "runs_per_case": 5,
+  "warmup_per_case": 1,
+  "timestamp": "2026-12-29T06:24:20Z",
+  "results": [
+    {
+      "case": "tok_9",
+      "tokens": 10,
+      "route": "short_static_int8",
+      "stateful_only_median_ms": 1036.08,
+      "stateful_only_runs_ms": [
+        1186.02,
+        997.99,
+        1059.48,
+        984.93,
+        1036.08
+      ],
+      "routed_median_ms": 12.27,
+      "routed_runs_ms": [
+        15.41,
+        12.27,
+        11.99,
+        12.36,
+        11.84
+      ],
+      "speedup": 84.44,
+      "cosine_sim": 0.998574
+    },
+    {
+      "case": "tok_100",
+      "tokens": 106,
+      "route": "short_static_int8",
+      "stateful_only_median_ms": 1065.48,
+      "stateful_only_runs_ms": [
+        1039.11,
+        1121.5,
+        1066.39,
+        1012.44,
+        1065.48
+      ],
+      "routed_median_ms": 12.46,
+      "routed_runs_ms": [
+        12.34,
+        12.13,
+        12.46,
+        13.59,
+        14.24
+      ],
+      "speedup": 85.51,
+      "cosine_sim": 0.998266
+    },
+    {
+      "case": "tok_500",
+      "tokens": 507,
+      "route": "short_static_int8",
+      "stateful_only_median_ms": 1044.03,
+      "stateful_only_runs_ms": [
+        1025.94,
+        1020.57,
+        1044.03,
+        1063.0,
+        1055.78
+      ],
+      "routed_median_ms": 80.39,
+      "routed_runs_ms": [
+        79.92,
+        80.32,
+        80.78,
+        80.39,
+        80.44
+      ],
+      "speedup": 12.99,
+      "cosine_sim": 0.998387
+    },
+    {
+      "case": "tok_900",
+      "tokens": 883,
+      "route": "short_static_int8",
+      "stateful_only_median_ms": 2124.7,
+      "stateful_only_runs_ms": [
+        2123.75,
+        2139.33,
+        2124.7,
+        2449.91,
+        1993.82
+      ],
+      "routed_median_ms": 231.52,
+      "routed_runs_ms": [
+        234.98,
+        231.17,
+        231.52,
+        229.11,
+        235.34
+      ],
+      "speedup": 9.18,
+      "cosine_sim": 0.995839
+    },
+    {
+      "case": "tok_2048",
+      "tokens": 2151,
+      "route": "stateful_8k_fp16",
+      "stateful_only_median_ms": 4797.65,
+      "stateful_only_runs_ms": [
+        5030.65,
+        4614.27,
+        4743.86,
+        5815.96,
+        4797.65
+      ],
+      "routed_median_ms": 4569.11,
+      "routed_runs_ms": [
+        4575.75,
+        4587.58,
+        4480.11,
+        4569.11,
+        4434.19
+      ],
+      "speedup": 1.05,
+      "cosine_sim": 1.0
+    }
+  ]
+}

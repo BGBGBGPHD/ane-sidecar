@@ -9,41 +9,41 @@
   "default_wait_window_ms": 1.5,
   "max_batch_size": 8,
   "total_requests_per_level": 128,
-  "timestamp": "2026-12-24T03:10:07Z",
+  "timestamp": "2026-12-29T06:03:08Z",
   "results": [
     {
       "concurrency": 1,
       "total_requests": 128,
-      "req_per_sec": 839.5,
-      "p50_ms": 0.65,
-      "p95_ms": 3.46,
+      "req_per_sec": 1490.9,
+      "p50_ms": 0.64,
+      "p95_ms": 0.78,
       "batches_executed": 128,
       "avg_batch_size": 1.0
     },
     {
       "concurrency": 8,
       "total_requests": 128,
-      "req_per_sec": 1726.4,
-      "p50_ms": 4.29,
-      "p95_ms": 7.2,
-      "batches_executed": 16,
-      "avg_batch_size": 8.0
+      "req_per_sec": 1588.9,
+      "p50_ms": 4.02,
+      "p95_ms": 10.52,
+      "batches_executed": 17,
+      "avg_batch_size": 7.53
     },
     {
       "concurrency": 16,
       "total_requests": 128,
-      "req_per_sec": 2237.7,
-      "p50_ms": 6.96,
-      "p95_ms": 7.55,
+      "req_per_sec": 2249.7,
+      "p50_ms": 6.92,
+      "p95_ms": 7.84,
       "batches_executed": 16,
       "avg_batch_size": 8.0
     },
     {
       "concurrency": 32,
       "total_requests": 128,
-      "req_per_sec": 2205.3,
-      "p50_ms": 13.89,
-      "p95_ms": 14.98,
+      "req_per_sec": 2196.2,
+      "p50_ms": 13.75,
+      "p95_ms": 15.08,
       "batches_executed": 16,
       "avg_batch_size": 8.0
     }

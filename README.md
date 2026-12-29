@@ -20,7 +20,7 @@ Apple's `MLComputePlan` audit reports 0 GPU ops on the shipped models, with up t
 
 > Inference and auditing use only public CoreML APIs. The `libIOReport.dylib` GPU power sampler is optional; its fallback handles missing libraries, symbols, or channels (not undocumented future macOS ABI changes), and you can disable it at runtime with `ANE_SIDECAR_DISABLE_IOREPORT=1` or at build time with `--no-default-features`.
 >
-> `bge-small-en-v1.5*` supports English only. For Chinese or multilingual queries, pass `--zh` (`paraphrase-multilingual-minilm-ane4d`) or use `qwen3-embedding-0.6b-int8`.
+> `bge-small-en-v1.5*` supports English only. For Chinese retrieval, pass `--zh` (`bge-small-zh-v1.5-ane4d` + `bge-reranker-base-ane4d`), or use `qwen3-embedding-0.6b-int8` for the highest accuracy.
 
 ## Quickstart
 
@@ -32,7 +32,7 @@ Runs on Apple Silicon macOS without Rust, Python, or Xcode.
 # English 4D ANE starter models (~115 MB total)
 curl -fsSL https://raw.githubusercontent.com/BGBGBGPHD/ane-sidecar/main/scripts/install.sh | sh
 
-# Or Chinese / Multilingual (50+ languages)
+# Or Chinese 4D retrieval stack (bge-small-zh-v1.5-ane4d + bge-reranker-base-ane4d)
 curl -fsSL https://raw.githubusercontent.com/BGBGBGPHD/ane-sidecar/main/scripts/install.sh | sh -s -- --zh
 ```
 
@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/BGBGBGPHD/ane-sidecar/main/scripts/
 # Pulls starter 4D models if missing, indexes current folder, serves API & opens Dashboard
 ane-sidecar up --open
 
-# Chinese / Multilingual mode
+# Chinese 4D retrieval stack (bge-small-zh-v1.5-ane4d + bge-reranker-base-ane4d)
 ane-sidecar up --zh --open
 
 # Compact W8A16 INT8 mode (for 8 GB Macs)
@@ -74,7 +74,7 @@ Measured on an Apple M4 with 16 GB unified memory running macOS 27.2 (`26B123`).
 | `paraphrase-multilingual-minilm` | ZH/EN Embedding (FP16) | `228.70 MB` | `2,187.6 emb/s` | `0.457 ms` | `0.257 W` | `98.71%` (`0` GPU) |
 | `bge-small-en-v1.5-int8` | Embedding (W8A16) | `34.69 MB` | `2,187.2 emb/s` | `0.457 ms` | `0.271 W` | `96.43%` (`0` GPU) |
 
-With the 4D Conv2d layout, `paraphrase-multilingual-minilm-ane4d` reaches `3,333.3 emb/s` at `b8_s64`, and `bge-small-en-v1.5-ane4d` reaches `1,281.6 ± 23.8 emb/s` at `b8_s128` at `0.12 W` of GPU power.
+With the 4D Conv2d layout, `paraphrase-multilingual-minilm-ane4d` reaches `3,333.3 emb/s` at `b8_s64`, `bge-small-en-v1.5-ane4d` reaches `1,281.6 ± 23.8 emb/s` at `b8_s128` at `0.12 W` of GPU power, and `bge-small-zh-v1.5-ane4d` (`46.73 MB`, `512-d`, `98.18%` ANE, `0` GPU) runs at `0.623 ms` (`b1_s64`) / `1.591 ms` (`b8_s64`, about `5,028 emb/s`).
 
 <details>
 <summary>Detailed benchmarks: GPU contention, head-to-head, Ollama, and optimization ladder</summary>
@@ -139,8 +139,8 @@ Full notes live in [`docs/ANE_ENGINEERING_NOTES.md`](docs/ANE_ENGINEERING_NOTES.
 2. Precomputed 4D `mask_bias` removes CPU mask fallbacks. `bge-small-en-v1.5` drops from 12 to 7 CPU ops (`97.70%` ANE, `-16.7%` latency). `paraphrase-multilingual-minilm` drops from 21 to 4 CPU ops (`98.71%` ANE, `-19.1%` latency).
 3. For W8A16 quantization, `per_channel` `linear_symmetric` INT8 keeps `96.43%` ANE placement (`67.92 MB` down to `34.69 MB`, `-48.9%`, cosine `0.99925+`). `per_block` (`32`/`64`) drops to `0.0%` ANE and runs `2.8×` slower on CPU.
 4. On M4 ANE, `b=8` beats `b=16`. In testing, `b=16` was 3.3% to 4.9% slower per item for both FP16 and INT8, so the default batch list is `[1, 8]`.
-5. 4D `Conv2d` (`ane_4d_conv2d_bkhq`) beats 3D on 6 of 7 tested shapes (only `b1_s64` favors 3D) across `bge-small-en-v1.5`, `ms-marco-minilm-l6`, and `paraphrase-multilingual-minilm`. Raw JSON: [`bench/results/ane_4d_ab_m4.json`](bench/results/ane_4d_ab_m4.json) and [`bench/results/multilingual_4d_ab_m4.json`](bench/results/multilingual_4d_ab_m4.json). `bge-small-en-v1.5-ane4d` hits up to `1.595×` (`99.56%` ops / `63.49%` cost at `b1_s128`, `0` GPU). `ms-marco-minilm-l6-ane4d` (`45.82 MB`) hits up to `1.585×` (`99.12-99.23%` ops, `0` GPU). `paraphrase-multilingual-minilm-ane4d` (`228.75 MB`) hits up to `1.614×` at `1×256` (`99.72-99.78%` ops, `0` GPU, `b8_s64` `3,333.3 emb/s`, `min_cos` `0.999988-0.999992`). XLM-RoBERTa conversion support (`pad_token_id=1`, RoBERTa position offset, `RobertaClassificationHead`) for `bge-reranker-base-ane4d` is in the converter; local M4 export still needs weights downloaded.
-6. Compact attention masks (`valid_key_mask` + `intra_causal_mask`) for stateful `Qwen3-Embedding-0.6B` cut per-call mask memory from `64 MiB` to `576 KB` (`113.8×`). On M4, the 4-stage `MLState` FP16 model `qwen3-embedding-0.6b-8k-fp16` passes numerical parity (`2048 tok` `cos=0.999723`, `4096 tok` `cos=0.999402`, `0` GPU ops, `79.94%` ops / `86.91%` cost). At 32K (`M/B=8` KV blocks), `stage_0` hits an Apple M4 `CPU_AND_NE` precision and attention-sink collapse in both FP16 and INT8 (`ref_max=6526.9` to `1181.0`, `all_cos=0.9405`), so we do not ship a 32K artifact.
+5. 4D `Conv2d` (`ane_4d_conv2d_bkhq`) beats 3D on 6 of 7 tested shapes (only `b1_s64` favors 3D) across `bge-small-en-v1.5`, `ms-marco-minilm-l6`, and `paraphrase-multilingual-minilm`. Raw JSON: [`bench/results/ane_4d_ab_m4.json`](bench/results/ane_4d_ab_m4.json) and [`bench/results/multilingual_4d_ab_m4.json`](bench/results/multilingual_4d_ab_m4.json). `bge-small-en-v1.5-ane4d` hits up to `1.595×` (`99.56%` ops / `63.49%` cost at `b1_s128`, `0` GPU). `ms-marco-minilm-l6-ane4d` (`45.82 MB`) hits up to `1.585×` (`99.12-99.23%` ops, `0` GPU). `paraphrase-multilingual-minilm-ane4d` (`228.75 MB`) hits up to `1.614×` at `1×256` (`99.72-99.78%` ops, `0` GPU, `b8_s64` `3,333.3 emb/s`, `min_cos` `0.999988-0.999992`). Both Chinese 4D models are now exported and audited on M4 with 0 GPU ops: `bge-small-zh-v1.5-ane4d` (`46.73 MB`, `512-d`, `432/440` = `98.18%` ANE, `cos` `0.999982-0.999983`, `b1_s64` `0.623 ms` / `b8_s64` `1.591 ms`) and `bge-reranker-base-ane4d` (`535.29 MB`, `1,801/1,805` = `99.78%` ANE, `r=1.000000`, `b1_s64` `3.002 ms` / `b8_s64` `9.435 ms`).
+6. Compact attention masks (`valid_key_mask` + `intra_causal_mask`) for stateful `Qwen3-Embedding-0.6B` cut per-call mask memory from `64 MiB` to `576 KB` (`113.8×`). On M4, the 4-stage `MLState` FP16 model `qwen3-embedding-0.6b-8k-fp16` passes numerical parity (`2048 tok` `cos=0.999723`, `4096 tok` `cos=0.999402`, `0` GPU ops, `79.94%` ops / `86.91%` cost). After fixing an off-by-one-chunk `valid_key_mask` bug in `stateful_embedder.rs`, short-input parity vs `qwen3-embedding-0.6b-int8` improved from `0.035-0.281` (with CPU NaNs) to `min_cos=0.996006`, `mean_cos=0.998188`. `StatefulAneEmbedder` now auto-routes inputs `<= 1024` tokens to a compatible static bucketed model (`bench/results/stateful_router_m4.json`): `10` tok drops from `1,036.08 ms` to `12.27 ms` (`84.44×`, `cos=0.998574`), `106` tok drops from `1,065.48 ms` to `12.46 ms` (`85.51×`, `cos=0.998266`), `507` tok drops from `1,044.03 ms` to `80.39 ms` (`12.99×`, `cos=0.998387`), and `883` tok drops from `2,124.70 ms` to `231.52 ms` (`9.18×`, `cos=0.995839`). At 32K (`M/B=8` KV blocks), `stage_0` hits an Apple M4 `CPU_AND_NE` precision and attention-sink collapse in both FP16 and INT8 (`ref_max=6526.9` to `1181.0`, `all_cos=0.9405`), so we do not ship a 32K artifact.
 7. Concurrent or interrupted `MLComputePlan` compilations can leave broken `H16G.bundle/` entries in macOS CoreML/E5RT caches (containing `weights/` with a missing or 0-byte `analytics.mil`). Future audits fail while inference keeps working. `crates/ane-coreml/src/audit.rs` serializes audits with `AUDIT_LOCK` and removes only broken audit bundles on retry, leaving healthy inference caches alone.
 
 </details>
@@ -154,10 +154,10 @@ Release build (`target/release/ane-sidecar`, `6.9 MB` stripped fat-LTO binary), 
 
 | Concurrency | Throughput | P50 latency | P95 latency | Batches | Avg batch size |
 | :---: | :---: | :---: | :---: | :---: | :---: |
-| `c=1` | `839.5 req/s` | `0.65 ms` | `3.46 ms` | `128` | `1.00` |
-| `c=8` | `1,726.4 req/s` | `4.29 ms` | `7.20 ms` | `16` | `8.00` |
-| `c=16` | `2,237.7 req/s` | `6.96 ms` | `7.55 ms` | `16` | `8.00` |
-| `c=32` | `2,205.3 req/s` | `13.89 ms` | `14.98 ms` | `16` | `8.00` |
+| `c=1` | `1,490.9 req/s` | `0.64 ms` | `0.78 ms` | `128` | `1.00` |
+| `c=8` | `1,588.9 req/s` | `4.02 ms` | `10.52 ms` | `17` | `7.53` |
+| `c=16` | `2,249.7 req/s` | `6.92 ms` | `7.84 ms` | `16` | `8.00` |
+| `c=32` | `2,196.2 req/s` | `13.75 ms` | `15.08 ms` | `16` | `8.00` |
 
 Background telemetry refreshes every 1 s (stale-while-revalidate), so `/health` and `/v1/stats` never block on TTL expiry. Keep-alive P50 dropped from `47-48 ms` to `~0.16 ms`; across a 2.25 s span with fresh TCP connections, max latency was `3.37 ms` / `1.68 ms` with no `46 ms` spikes.
 
@@ -194,7 +194,7 @@ Full tables and caveats are in [`docs/ANE_ENGINEERING_NOTES.md`](docs/ANE_ENGINE
   - Fixed `s=128` control: ANE 4D FP16 `b=8` hits `772.6 ± 308.6 emb/s` (`0.28 W` GPU) vs PyTorch MPS at `122.2 ± 26.8 emb/s` (`3.33 W` GPU) and FastEmbed ONNX CPU at `27.4-29.6 emb/s`.
 - Internal CoreML-vs-FP32 ranking parity suite (`bench/results/retrieval_quality_m4.json`). This is an internal regression check rather than a public MTEB or BEIR evaluation, and no track exceeded `|ΔnDCG@10| > 0.01`:
   - Track A (curated EN, 25×150, `bge-small-en-v1.5`): FP32 `0.7329` vs 3D/4D FP16 `0.7325` (`Δ=-0.0004`) vs W8A16 INT8 `0.7291` (`Δ=-0.0038`).
-  - Track B (curated ZH/EN, 20×100, `paraphrase-multilingual-MiniLM-L12-v2`): FP32 `0.2430` vs 3D/4D FP16 `0.2430` (`Δ=+0.0000`). Absolute score is low because it is a symmetric paraphrase model; 3D/4D matches FP32 ranking identically.
+  - Track B (curated ZH/EN, 20×100, live HTTP comparison in [`bench/results/zh_retrieval_m4.json`](bench/results/zh_retrieval_m4.json)): `paraphrase-multilingual-minilm-ane4d` `0.2430` (`MRR@10=0.3780`, `Recall@10=0.3000`); `bge-small-zh-v1.5-ane4d` `0.4147` (`MRR@10=0.6700`, `Recall@10=0.4125`, `75.8 ms` total); `bge-small-zh-v1.5-ane4d` + `bge-reranker-base-ane4d` `0.5018` (`MRR@10=0.8217`, `Recall@10=0.4625`); `qwen3-embedding-0.6b-int8` dense `0.8623` (`MRR@10=1.0000`, `Recall@10=0.8000`, `1,426.7 ms`). Purely replacing Qwen3's order with the smaller `bge-reranker-base-ane4d` drops it to `0.7624`, so Qwen3 works best standalone on this set.
   - Track C (`crates/`, 20 queries, 940 chunks / 32 files): dense FP32 `0.8843` vs dense 4D FP16 `0.8843` (`Δ=+0.0000`) vs dense INT8 `0.8796` (`Δ=-0.0047`) vs live Rust hybrid+rerank `0.8903` (`MRR@10=0.9500`; `±0.006` on 20 queries is not statistically significant).
 - Tokenizer truncation fix: `ane-engine` (and `converter/ane_4d_pass.py`) now strip conversion-time `truncation` and fixed `padding` rules after auditing caught `bge-small-en-v1.5-ane4d/tokenizer.json` silently truncating inputs to 128 tokens.
 - Indexing and hybrid search tuning (`bench/results/chunker_ab_m4.json`, `bench/results/index_scale_m4.json`):

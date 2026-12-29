@@ -474,3 +474,49 @@ Tested three tiers on `ane-sidecar/crates` (32 `.rs` files, `bge-small-en-v1.5-a
 
 - **Incremental `vector_cache` delta (`crates/ane-index/src/store.rs`):** `CachedVectors` now retains a `deleted` tombstone set plus contiguous `delta_ids`/`delta_vectors` buffer (compacting automatically once `deleted + delta >= 2,000`). Upserts, updates, and deletes patch memory in place instead of forcing a full SQLite reload during `--watch`.
 - **3-stage `index_workspace` timing (`balanced_820`, 32 files / 1,562 chunks):** `embed_ms = 5,352.9 ms` (**`99.2%`**), `sqlite_commit_ms = 23.4 ms` (**`0.4%`**), `total_ms = 5,393.7 ms` (effective read/chunk overhead `17.4 ms`, **`0.3%`**). Because ANE inference accounts for **`99.2%`** of total runtime, a multi-threaded SQLite write pipeline is **not** justified at this time.
+
+---
+
+## 14. Post-Hardening Concurrency, Chinese 4D Stack & Stateful Short-Text Router (M4 Verified)
+
+### 14.1 Refreshed HTTP Concurrency (`bench/results/concurrency_m4.json`)
+
+Re-run post-`batcher.rs` hardening (`Notify`, permit-before-coalesce, `oneshot::is_closed()` pruning, circuit breaker):
+
+| Concurrency | Throughput | P50 Latency | P95 Latency | Batches | Avg Batch |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| `c=1` | **`1,490.9 req/s`** | **`0.64 ms`** | **`0.78 ms`** | `128` | `1.00` |
+| `c=8` | `1,588.9 req/s` | `4.02 ms` | `10.52 ms` | `17` | `7.53` |
+| `c=16` | **`2,249.7 req/s`** | **`6.92 ms`** | `7.84 ms` | `16` | `8.00` |
+| `c=32` | `2,196.2 req/s` | `13.75 ms` | `15.08 ms` | `16` | `8.00` |
+
+### 14.2 Chinese 4D Retrieval & Reranker Stack (`bench/results/zh_retrieval_m4.json`)
+
+Exported on M4 with 0 GPU ops via `converter/ane_4d_pass.py`:
+- **`bge-small-zh-v1.5-ane4d`**: `46.73 MB`, `dim=512`, `ANE 432/440 (98.18% ops)`, `0` GPU ops, `b1_s64 = 0.623 ms`, `b8_s64 = 1.591 ms` (`cos = 0.999982–0.999983`), official Chinese retrieval query prefix baked into `model_manifest.json`.
+- **`bge-reranker-base-ane4d`**: `535.29 MB`, `ANE 1,801/1,805 (99.78% ops)`, `0` GPU ops, `b1_s64 = 3.002 ms`, `b8_s64 = 9.435 ms` (`r = 1.000000`).
+
+Live HTTP Track B Chinese benchmark (20 queries × 100 passages, internal suite — not public C-MTEB/BEIR):
+
+| Configuration | `nDCG@10` | `MRR@10` | `Recall@10` | Embed Time (120 texts) | Rerank Time (20×20) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `paraphrase-multilingual-minilm-ane4d` (prior `--zh`) | `0.2430` | `0.3780` | `0.3000` | `104.3 ms` | — |
+| **`bge-small-zh-v1.5-ane4d` (dense)** | **`0.4147`** | **`0.6700`** | **`0.4125`** | **`75.8 ms`** | — |
+| **`bge-small-zh-v1.5-ane4d` + `bge-reranker-base-ane4d`** | **`0.5018`** | **`0.8217`** | **`0.4625`** | `75.8 ms` | `825.8 ms` |
+| **`qwen3-embedding-0.6b-int8` (dense)** | **`0.8623`** | **`1.0000`** | **`0.8000`** | `1,426.7 ms` | — |
+| `qwen3-embedding-0.6b-int8` + `bge-reranker-base-ane4d` | `0.7624` | `0.9500` | `0.7375` | `1,426.7 ms` | `716.8 ms` |
+
+`ane-sidecar up --zh` and `scripts/install.sh --zh` now pull `bge-small-zh-v1.5-ane4d` + `bge-reranker-base-ane4d`.
+
+### 14.3 `StatefulAneEmbedder` `valid_key_mask` Fix & Short-Text Router (`bench/results/stateful_router_m4.json`)
+
+- **Root-cause bug fixed:** `update_valid_key_mask_incremental` in `crates/ane-engine/src/stateful_embedder.rs` returned early on `chunk_idx == 0` (leaving all positions `-1e4`) and lagged one chunk behind on `chunk_idx >= 1`. Aligning it with `convert_qwen3_stateful.py::make_valid_key_mask` (`[chunk_idx * chunk_size .. chunk_idx * chunk_size + valid_in_chunk)`) eliminated CPU NaNs and raised `cos(t1, t1+"\n")` from `0.4986` to `0.997436` (ANE) / `0.997351` (CPU), and cross-model parity vs `qwen3-embedding-0.6b-int8` across 3–799 tokens (EN/ZH/code) from `0.035–0.281` to **`min_cos = 0.996006`, `mean_cos = 0.998188`**.
+- **Short-text fast-path router:** `StatefulAneEmbedder::attach_short_router` / `with_short_router` auto-attaches a compatible static bucketed model (`hf_id`, `dim`, `normalize`, `query_prefix` match) in `cmd_serve` and `cmd_embed` (disable via `ANE_SIDECAR_DISABLE_SHORT_ROUTER=1`). Live HTTP `/v1/embeddings` M4 results:
+
+| Case | Tokens | Pure Stateful (`8k-fp16`) | Auto-Routed | Speedup | Cosine vs Stateful |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `tok_9` | `10` | `1,036.08 ms` | **`12.27 ms`** | **`84.44×`** | `0.998574` |
+| `tok_100` | `106` | `1,065.48 ms` | **`12.46 ms`** | **`85.51×`** | `0.998266` |
+| `tok_500` | `507` | `1,044.03 ms` | **`80.39 ms`** | **`12.99×`** | `0.998387` |
+| `tok_900` | `883` | `2,124.70 ms` | **`231.52 ms`** | **`9.18×`** | `0.995839` |
+| `tok_2048` | `2,151` | `4,797.65 ms` | `4,569.11 ms` | `1.05×` *(fallthrough)* | `1.000000` |

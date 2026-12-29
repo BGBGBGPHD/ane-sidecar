@@ -51,7 +51,7 @@ Works standalone via `curl -fsSL .../scripts/install.sh | sh` or inside a local 
 Options:
   --version <tag>   Install a specific GitHub Release tag (e.g. v0.1.0; default: latest)
   --from-source     Build from the local repository checkout using cargo
-  --zh              Pull Chinese/multilingual 4D model (paraphrase-multilingual-minilm-ane4d)
+  --zh              Pull Chinese 4D models (bge-small-zh-v1.5-ane4d + bge-reranker-base-ane4d)
   --with-int8       Also pull compact W8A16 INT8 model (bge-small-en-v1.5-int8)
   --skip-models     Skip downloading starter CoreML ANE models
   --install-daemon  Install and load ~/Library/LaunchAgents/com.ane-sidecar.daemon.plist
@@ -258,11 +258,12 @@ fi
 
 # 5. Zero-Python pre-converted 4D model download (with clear offline fallback)
 if [ "${WITH_ZH}" -eq 1 ]; then
-    EMBED_MODEL="paraphrase-multilingual-minilm-ane4d"
+    EMBED_MODEL="bge-small-zh-v1.5-ane4d"
+    RERANK_MODEL="bge-reranker-base-ane4d"
 else
     EMBED_MODEL="bge-small-en-v1.5-ane4d"
+    RERANK_MODEL="ms-marco-minilm-l6-ane4d"
 fi
-RERANK_MODEL="ms-marco-minilm-l6-ane4d"
 
 if [ "${SKIP_MODELS}" -eq 0 ]; then
     PULL_FAILED=0

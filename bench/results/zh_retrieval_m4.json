@@ -1,0 +1,56 @@
+{
+  "benchmark": "track_b_zh_en_retrieval_live_rust_ane",
+  "note": "Internal Track B regression suite (20 queries x 100 passages); NOT public C-MTEB/BEIR.",
+  "machine": "Apple M4 (16 GB)",
+  "timestamp": "2026-12-29T06:37:11Z",
+  "num_queries": 20,
+  "num_passages": 100,
+  "results": [
+    {
+      "embed_model": "paraphrase-multilingual-minilm-ane4d",
+      "query_prefix_used": false,
+      "embed_total_ms": 104.3,
+      "dense": {
+        "ndcg_at_10": 0.243,
+        "mrr_at_10": 0.378,
+        "recall_at_10": 0.3
+      }
+    },
+    {
+      "embed_model": "bge-small-zh-v1.5-ane4d",
+      "query_prefix_used": true,
+      "embed_total_ms": 75.8,
+      "dense": {
+        "ndcg_at_10": 0.4147,
+        "mrr_at_10": 0.67,
+        "recall_at_10": 0.4125
+      },
+      "rerank_model": "bge-reranker-base-ane4d",
+      "rerank_top_k": 20,
+      "rerank_total_ms": 825.8,
+      "with_rerank": {
+        "ndcg_at_10": 0.5018,
+        "mrr_at_10": 0.8217,
+        "recall_at_10": 0.4625
+      }
+    },
+    {
+      "embed_model": "qwen3-embedding-0.6b-int8",
+      "query_prefix_used": true,
+      "embed_total_ms": 1426.7,
+      "dense": {
+        "ndcg_at_10": 0.8623,
+        "mrr_at_10": 1.0,
+        "recall_at_10": 0.8
+      },
+      "rerank_model": "bge-reranker-base-ane4d",
+      "rerank_top_k": 20,
+      "rerank_total_ms": 716.8,
+      "with_rerank": {
+        "ndcg_at_10": 0.7624,
+        "mrr_at_10": 0.95,
+        "recall_at_10": 0.7375
+      }
+    }
+  ]
+}

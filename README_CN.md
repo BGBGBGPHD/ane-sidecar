@@ -20,7 +20,7 @@
 
 > 推理与审计只调用公开的 CoreML API。`libIOReport.dylib` 仅用于可选的免 sudo 功耗采样，降级逻辑覆盖库、符号或通道缺失（不覆盖未来 macOS 未公开 ABI 变更）；运行期可用 `ANE_SIDECAR_DISABLE_IOREPORT=1` 关闭，编译期可加 `--no-default-features` 彻底剔除。
 >
-> `bge-small-en-v1.5*` 仅支持英文。中文或多语言检索请加 `--zh`（使用 `paraphrase-multilingual-minilm-ane4d`）或选用 `qwen3-embedding-0.6b-int8`。
+> `bge-small-en-v1.5*` 仅支持英文。中文检索请加 `--zh`（默认使用 `bge-small-zh-v1.5-ane4d` 加 `bge-reranker-base-ane4d`），追求最高中文精度可选用 `qwen3-embedding-0.6b-int8`。
 
 ## 30 秒上手
 
@@ -32,7 +32,7 @@
 # 英文 4D ANE 默认模型（约 115 MB）
 curl -fsSL https://raw.githubusercontent.com/BGBGBGPHD/ane-sidecar/main/scripts/install.sh | sh
 
-# 中文 / 多语言（50+ 语言）
+# 中文 4D 检索组合（bge-small-zh-v1.5-ane4d + bge-reranker-base-ane4d）
 curl -fsSL https://raw.githubusercontent.com/BGBGBGPHD/ane-sidecar/main/scripts/install.sh | sh -s -- --zh
 ```
 
@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/BGBGBGPHD/ane-sidecar/main/scripts/
 # 自动补齐缺失的 4D 模型、索引并监听当前目录、启动 API 并打开 Dashboard
 ane-sidecar up --open
 
-# 中文 / 多语言模式
+# 中文 4D 检索组合（bge-small-zh-v1.5-ane4d + bge-reranker-base-ane4d）
 ane-sidecar up --zh --open
 
 # 轻量 W8A16 INT8 模式（适合 8 GB Mac）
@@ -74,7 +74,7 @@ ane-sidecar up --int8 --open
 | `paraphrase-multilingual-minilm` | 中英双语向量 (FP16) | `228.70 MB` | `2,187.6 emb/s` | `0.457 ms` | `0.257 W` | `98.71%`（`0` GPU） |
 | `bge-small-en-v1.5-int8` | 向量模型 (W8A16) | `34.69 MB` | `2,187.2 emb/s` | `0.457 ms` | `0.271 W` | `96.43%`（`0` GPU） |
 
-换成 4D Conv2d 布局后，`paraphrase-multilingual-minilm-ane4d` 在 `b8_s64` 跑到 `3,333.3 emb/s`，`bge-small-en-v1.5-ane4d` 在 `b8_s128` 跑到 `1,281.6 ± 23.8 emb/s`，GPU 功耗只有 `0.12 W`。
+换成 4D Conv2d 布局后，`paraphrase-multilingual-minilm-ane4d` 在 `b8_s64` 跑到 `3,333.3 emb/s`，`bge-small-en-v1.5-ane4d` 在 `b8_s128` 跑到 `1,281.6 ± 23.8 emb/s`（GPU 功耗 `0.12 W`），`bge-small-zh-v1.5-ane4d`（`46.73 MB`，`512-d`，`98.18%` ANE，`0` GPU）在 `b1_s64` 为 `0.623 ms`，`b8_s64` 为 `1.591 ms`（约 `5,028 emb/s`）。
 
 <details>
 <summary>展开查看：GPU 抢占测试、同模型对比、Ollama 并发与优化阶梯</summary>
@@ -138,8 +138,8 @@ Reranker（`ms-marco-minilm-l6`，`seq_len=128`）：GPU `257.3/s`（`3.321 W`�
 2. 预计算 4D `mask_bias` 可以去掉 CPU 掩码回退。`bge-small-en-v1.5` 的 CPU 算子从 12 降到 7（`97.70%` ANE）；`paraphrase-multilingual-minilm` 从 21 降到 4（`98.71%` ANE，延迟下降 19.1%）。
 3. W8A16 量化要用 `per_channel`：`per_channel` INT8 体积缩小 48.9%（`67.92 MB` 降到 `34.69 MB`），保留 `96.43%` ANE 算子占比（cosine `0.99925+`）。`per_block` 会直接掉到 `0%` ANE，在 CPU 上慢 2.8 倍。
 4. 在 M4 上 `b=8` 比 `b=16` 快。实测 `b=16` 的单条耗时反而慢 3.3% 到 4.9%，所以默认只导出 `[1, 8]`。
-5. 4D `Conv2d`（`ane_4d_conv2d_bkhq`）在 `bge-small-en-v1.5`、`ms-marco-minilm-l6` 和 `paraphrase-multilingual-minilm` 上都是 7 个形状里赢下 6 个（只有 `b1_s64` 是 3D 略快），原始数据在 [`bench/results/ane_4d_ab_m4.json`](bench/results/ane_4d_ab_m4.json) 和 [`bench/results/multilingual_4d_ab_m4.json`](bench/results/multilingual_4d_ab_m4.json)。`bge-small-en-v1.5-ane4d` 最高快 `1.595×`（`b1_s128` `99.56%` ops / `63.49%` cost，`0` GPU）；`ms-marco-minilm-l6-ane4d`（`45.82 MB`）最高快 `1.585×`（`99.12-99.23%` ops，`0` GPU）；`paraphrase-multilingual-minilm-ane4d`（`228.75 MB`）在 `1×256` 最高快 `1.614×`（`99.72-99.78%` ops，`0` GPU，`b8_s64` `3,333.3 emb/s`，`min_cos` `0.999988-0.999992`）。XLM-RoBERTa 转换支持（`pad_token_id=1`、RoBERTa 位置偏移、`RobertaClassificationHead`）已写好，`bge-reranker-base-ane4d` 还没下载权重做 M4 导出。
-6. Stateful 紧凑掩码（`valid_key_mask` + `intra_causal_mask`）把单次掩码缓冲从 `64 MiB` 压到 `576 KB`（缩小 `113.8×`）。4 阶段 `MLState` FP16 模型 `qwen3-embedding-0.6b-8k-fp16` 在 M4 上通过数值校验（`2048 tok` `cos=0.999723`，`4096 tok` `cos=0.999402`，`0` GPU 算子，`79.94%` ops / `86.91%` cost）。到了 32K（`M/B=8` KV 块），`stage_0` 在 M4 `CPU_AND_NE` 上无论 FP16 还是 INT8 都会发生注意力汇塌缩（`ref_max=6526.9` 掉到 `1181.0`，`all_cos=0.9405`），所以 32K 权重没有发布。
+5. 4D `Conv2d`（`ane_4d_conv2d_bkhq`）在 `bge-small-en-v1.5`、`ms-marco-minilm-l6` 和 `paraphrase-multilingual-minilm` 上都是 7 个形状里赢下 6 个（只有 `b1_s64` 是 3D 略快），原始数据在 [`bench/results/ane_4d_ab_m4.json`](bench/results/ane_4d_ab_m4.json) 和 [`bench/results/multilingual_4d_ab_m4.json`](bench/results/multilingual_4d_ab_m4.json)。`bge-small-en-v1.5-ane4d` 最高快 `1.595×`（`b1_s128` `99.56%` ops / `63.49%` cost，`0` GPU）；`ms-marco-minilm-l6-ane4d`（`45.82 MB`）最高快 `1.585×`（`99.12-99.23%` ops，`0` GPU）；`paraphrase-multilingual-minilm-ane4d`（`228.75 MB`）在 `1×256` 最高快 `1.614×`（`99.72-99.78%` ops，`0` GPU，`b8_s64` `3,333.3 emb/s`，`min_cos` `0.999988-0.999992`）。两款中文 4D 模型均已在 M4 导出并验证 0 GPU 算子：`bge-small-zh-v1.5-ane4d`（`46.73 MB`，`512-d`，`432/440` = `98.18%` ANE，`cos` `0.999982-0.999983`，`b1_s64` `0.623 ms` / `b8_s64` `1.591 ms`）与 `bge-reranker-base-ane4d`（`535.29 MB`，`1,801/1,805` = `99.78%` ANE，`r=1.000000`，`b1_s64` `3.002 ms` / `b8_s64` `9.435 ms`）。
+6. Stateful 紧凑掩码（`valid_key_mask` + `intra_causal_mask`）把单次掩码缓冲从 `64 MiB` 压到 `576 KB`（缩小 `113.8×`）。4 阶段 `MLState` FP16 模型 `qwen3-embedding-0.6b-8k-fp16` 在 M4 上通过数值校验（`2048 tok` `cos=0.999723`，`4096 tok` `cos=0.999402`，`0` GPU 算子，`79.94%` ops / `86.91%` cost）。修复 `stateful_embedder.rs` 中的 `valid_key_mask` 偏移一行 bug 后，短文本对比 `qwen3-embedding-0.6b-int8` 的余弦相似度从 `0.035-0.281`（CPU 出现 NaN）恢复到 `min_cos=0.996006`、`mean_cos=0.998188`。`StatefulAneEmbedder` 现自动将 `<= 1024` token 的请求路由到同源静态分桶模型（[`bench/results/stateful_router_m4.json`](bench/results/stateful_router_m4.json)）：`10` tok 从 `1,036.08 ms` 降到 `12.27 ms`（快 `84.44×`，`cos=0.998574`），`106` tok 从 `1,065.48 ms` 降到 `12.46 ms`（快 `85.51×`，`cos=0.998266`），`507` tok 从 `1,044.03 ms` 降到 `80.39 ms`（快 `12.99×`，`cos=0.998387`），`883` tok 从 `2,124.70 ms` 降到 `231.52 ms`（快 `9.18×`，`cos=0.995839`）。到了 32K（`M/B=8` KV 块），`stage_0` 在 M4 `CPU_AND_NE` 上无论 FP16 还是 INT8 都会发生注意力汇塌缩（`ref_max=6526.9` 掉到 `1181.0`，`all_cos=0.9405`），所以 32K 权重没有发布。
 7. 并发或被中断的 `MLComputePlan` 编译偶尔会在 macOS CoreML/E5RT 缓存里留下损坏的 `H16G.bundle/`（有 `weights/` 但 `analytics.mil` 缺失或为 0 字节），让后续审计一直报 `internal failure`，但正常推理不受影响。`crates/ane-coreml/src/audit.rs` 用 `AUDIT_LOCK` 串行化审计，并在重试前只清理损坏的审计 bundle，不碰正常推理缓存。
 
 </details>
@@ -153,10 +153,10 @@ Release 构建（`target/release/ane-sidecar`，fat LTO + strip 后 `6.9 MB`）�
 
 | 并发度 | 吞吐量 | P50 延迟 | P95 延迟 | 批次数 | 平均批大小 |
 | :---: | :---: | :---: | :---: | :---: | :---: |
-| `c=1` | `839.5 req/s` | `0.65 ms` | `3.46 ms` | `128` | `1.00` |
-| `c=8` | `1,726.4 req/s` | `4.29 ms` | `7.20 ms` | `16` | `8.00` |
-| `c=16` | `2,237.7 req/s` | `6.96 ms` | `7.55 ms` | `16` | `8.00` |
-| `c=32` | `2,205.3 req/s` | `13.89 ms` | `14.98 ms` | `16` | `8.00` |
+| `c=1` | `1,490.9 req/s` | `0.64 ms` | `0.78 ms` | `128` | `1.00` |
+| `c=8` | `1,588.9 req/s` | `4.02 ms` | `10.52 ms` | `17` | `7.53` |
+| `c=16` | `2,249.7 req/s` | `6.92 ms` | `7.84 ms` | `16` | `8.00` |
+| `c=32` | `2,196.2 req/s` | `13.75 ms` | `15.08 ms` | `16` | `8.00` |
 
 后台每秒做一次 stale-while-revalidate 刷新，`/health` 和 `/v1/stats` 不会再因 TTL 过期卡住。keep-alive P50 从 `47-48 ms` 降到 `~0.16 ms`，跨原 1.5 s TTL 边界的 2.25 s 短连接测试最大延迟为 `3.37 ms` / `1.68 ms`，没有再出现 `46 ms` 尖刺。
 
@@ -193,7 +193,7 @@ Rerank 窗口裁剪加自适应候选池在 `tailguard` 10 条查询对比里，
   - 固定 `s=128` 对照组：ANE 4D FP16 `b=8` 为 `772.6 ± 308.6 emb/s`（GPU `0.28 W`），PyTorch MPS 为 `122.2 ± 26.8 emb/s`（`3.33 W`），FastEmbed ONNX CPU 为 `27.4-29.6 emb/s`。
 - 内部 CoreML 对 FP32 排序一致性回归（[`bench/results/retrieval_quality_m4.json`](bench/results/retrieval_quality_m4.json)）。这是自建回归集，不是公开 MTEB/BEIR 榜单，没有出现 `|ΔnDCG@10| > 0.01` 的项：
   - Track A（自建英文，25×150，`bge-small-en-v1.5`）：FP32 `0.7329`，3D/4D FP16 `0.7325`（`Δ=-0.0004`），W8A16 INT8 `0.7291`（`Δ=-0.0038`）。
-  - Track B（自建中英，20×100，`paraphrase-multilingual-MiniLM-L12-v2`）：FP32 `0.2430`，3D/4D FP16 `0.2430`（`Δ=+0.0000`）。对称复述模型的绝对分偏低，3D/4D 与 FP32 排序一致。
+  - Track B（自建中英，20×100，实时 HTTP 对比见 [`bench/results/zh_retrieval_m4.json`](bench/results/zh_retrieval_m4.json)）：`paraphrase-multilingual-minilm-ane4d` 为 `0.2430`（`MRR@10=0.3780`，`Recall@10=0.3000`）；`bge-small-zh-v1.5-ane4d` 为 `0.4147`（`MRR@10=0.6700`，`Recall@10=0.4125`，总耗时 `75.8 ms`）；`bge-small-zh-v1.5-ane4d` + `bge-reranker-base-ane4d` 提升到 `0.5018`（`MRR@10=0.8217`，`Recall@10=0.4625`）；`qwen3-embedding-0.6b-int8` 稠密检索达到 `0.8623`（`MRR@10=1.0000`，`Recall@10=0.8000`，总耗时 `1,426.7 ms`）。若直接用较小的 `bge-reranker-base-ane4d` 覆盖 Qwen3 排序会降到 `0.7624`，因此这套数据上 Qwen3 单独用更好。
   - Track C（真实 `crates/`，20 查询，940 chunks / 32 文件）：稠密 FP32 `0.8843`，稠密 4D FP16 `0.8843`（`Δ=+0.0000`），稠密 INT8 `0.8796`（`Δ=-0.0047`），Rust 在线混合检索加精排 `0.8903`（`MRR@10=0.9500`，20 条样本上 `±0.006` 没有统计显著性）。
 - 分词器截断修复：审计发现 `bge-small-en-v1.5-ane4d/tokenizer.json` 残余了转换期写入的 `truncation` 和 `Fixed` padding，会把超过 128 token 的输入静默截断。`ane-engine` 加载时和 `converter/ane_4d_pass.py` 保存前现在都会把它们清掉。
 - 建索引与混合检索调优（[`bench/results/chunker_ab_m4.json`](bench/results/chunker_ab_m4.json)、[`bench/results/index_scale_m4.json`](bench/results/index_scale_m4.json)）：

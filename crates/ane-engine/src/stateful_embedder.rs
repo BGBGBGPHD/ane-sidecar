@@ -3,7 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
@@ -16,7 +16,7 @@ use ane_coreml::{
     DEFAULT_INPUT_IDS_NAME,
 };
 
-use crate::embedding::{l2_normalize, EmbeddingOutput};
+use crate::embedding::{l2_normalize, AneEmbedder, EmbeddingOutput};
 use crate::manifest::{ModelKind, ModelManifest};
 
 /// Default chunk size streamed per stateful CoreML invocation.
@@ -93,6 +93,8 @@ pub struct StatefulAneEmbedder {
     intra_causal_mask_name: Option<String>,
     write_start_name: Option<String>,
     scratch: Mutex<StatefulScratch>,
+    short_router: Option<Arc<AneEmbedder>>,
+    short_router_max_tokens: usize,
 }
 
 impl StatefulAneEmbedder {
@@ -277,7 +279,90 @@ impl StatefulAneEmbedder {
             intra_causal_mask_name,
             write_start_name,
             scratch,
+            short_router: None,
+            short_router_max_tokens: 0,
         })
+    }
+
+    /// Check whether a static bucketed embedding model manifest is compatible as a short-text
+    /// fast-path router for a stateful embedding model. Returns the maximum token length safely
+    /// handled by the static router.
+    pub fn check_short_router_compat(
+        stateful: &ModelManifest,
+        short: &ModelManifest,
+    ) -> Result<usize> {
+        ensure!(
+            short.kind == ModelKind::Embedding,
+            "short router '{}' has kind {:?}, expected Embedding",
+            short.name,
+            short.kind
+        );
+        ensure!(
+            !short.hf_id.trim().is_empty() && stateful.hf_id.eq_ignore_ascii_case(&short.hf_id),
+            "short router hf_id '{}' does not match stateful hf_id '{}'",
+            short.hf_id,
+            stateful.hf_id
+        );
+        ensure!(
+            stateful.dim == short.dim,
+            "short router dim {} does not match stateful dim {}",
+            short.dim,
+            stateful.dim
+        );
+        ensure!(
+            stateful.normalize == short.normalize,
+            "short router normalize={} does not match stateful normalize={}",
+            short.normalize,
+            stateful.normalize
+        );
+        ensure!(
+            stateful.query_prefix == short.query_prefix,
+            "short router query_prefix {:?} does not match stateful query_prefix {:?}",
+            short.query_prefix,
+            stateful.query_prefix
+        );
+        let max_bucket = short.sorted_buckets().last().copied().unwrap_or(0);
+        let short_max = if short.max_length > 0 {
+            max_bucket.min(short.max_length)
+        } else {
+            max_bucket
+        };
+        ensure!(
+            short_max > 0,
+            "short router '{}' has no usable sequence length buckets",
+            short.name
+        );
+        Ok(short_max)
+    }
+
+    /// Attach a compatible static bucketed embedder in-place to serve inputs within its bucket
+    /// range (`<= max_bucket`).
+    pub fn attach_short_router(&mut self, embedder: Arc<AneEmbedder>) -> Result<()> {
+        let short_max = Self::check_short_router_compat(&self.manifest, embedder.manifest())?;
+        self.short_router = Some(embedder);
+        self.short_router_max_tokens = short_max;
+        Ok(())
+    }
+
+    /// Attach a compatible static bucketed embedder to serve inputs within its bucket range
+    /// (`<= max_bucket`), avoiding full stateful chunked prefill overhead on short texts.
+    pub fn with_short_router(mut self, embedder: Arc<AneEmbedder>) -> Result<Self> {
+        self.attach_short_router(embedder)?;
+        Ok(self)
+    }
+
+    /// Maximum token count routed to the attached static fast-path embedder, if any.
+    pub fn short_router_max_tokens(&self) -> Option<usize> {
+        self.short_router
+            .as_ref()
+            .map(|_| self.short_router_max_tokens)
+    }
+
+    /// Name of the attached static fast-path embedder model, if any.
+    pub fn short_router_model_name(&self) -> Option<&str> {
+        self.short_router
+            .as_ref()
+            .map(|r| r.manifest().name.as_str())
     }
 
     /// Return the parsed model manifest.
@@ -347,6 +432,13 @@ impl StatefulAneEmbedder {
         let effective_max = self.effective_max_len();
         let raw_ids = encoding.get_ids();
         ensure!(!raw_ids.is_empty(), "tokenized input produced zero tokens");
+
+        if let Some(ref router) = self.short_router {
+            if raw_ids.len() <= self.short_router_max_tokens {
+                let out = router.embed_one(text)?;
+                return Ok((out, None));
+            }
+        }
 
         let truncated_from = (raw_ids.len() > effective_max).then_some(raw_ids.len());
         let used_len = raw_ids.len().min(effective_max);
@@ -465,6 +557,7 @@ impl StatefulAneEmbedder {
                     &mut scratch.valid_key_mask_buf,
                     chunk_idx,
                     chunk,
+                    valid_in_chunk,
                     max_seq,
                 );
             }
@@ -653,20 +746,22 @@ pub fn build_intra_causal_mask(chunk_size: usize) -> Vec<f32> {
     mask
 }
 
-/// Incrementally update a pre-allocated `[1, 1, 1, max_seq_len]` prior-KV validity mask
-/// initialized to `-1e4`, turning prior chunk positions `[0, chunk_idx * chunk_size)` to `0.0`.
+/// Incrementally update a pre-allocated `[1, 1, 1, max_seq_len]` valid-key mask
+/// initialized to `-1e4`, turning positions `[chunk_idx * chunk_size, chunk_idx * chunk_size + valid_in_chunk)`
+/// to `0.0` (matching `convert_qwen3_stateful.py::make_valid_key_mask`).
 pub(crate) fn update_valid_key_mask_incremental(
     mask: &mut [f32],
     chunk_idx: usize,
     chunk_size: usize,
+    valid_in_chunk: usize,
     max_seq_len: usize,
 ) {
-    if chunk_idx == 0 || max_seq_len == 0 {
+    if max_seq_len == 0 || valid_in_chunk == 0 {
         return;
     }
-    let start = (chunk_idx - 1).saturating_mul(chunk_size);
-    let end = chunk_idx
-        .saturating_mul(chunk_size)
+    let start = chunk_idx.saturating_mul(chunk_size);
+    let end = start
+        .saturating_add(valid_in_chunk.min(chunk_size))
         .min(max_seq_len)
         .min(mask.len());
     if start < end {
@@ -878,17 +973,36 @@ mod tests {
         );
 
         let mut valid = vec![CAUSAL_MASK_BLOCKED; 10];
-        update_valid_key_mask_incremental(&mut valid, 0, 3, 10);
-        assert_eq!(valid, vec![-1e4; 10]);
+        // Chunk 0 partial (2 valid tokens): [0..2) unmasked.
+        update_valid_key_mask_incremental(&mut valid, 0, 3, 2, 10);
+        assert_eq!(
+            valid,
+            vec![0.0, 0.0, -1e4, -1e4, -1e4, -1e4, -1e4, -1e4, -1e4, -1e4]
+        );
 
-        update_valid_key_mask_incremental(&mut valid, 1, 3, 10);
+        // Chunk 0 full (3 valid tokens): [0..3) unmasked.
+        update_valid_key_mask_incremental(&mut valid, 0, 3, 3, 10);
         assert_eq!(
             valid,
             vec![0.0, 0.0, 0.0, -1e4, -1e4, -1e4, -1e4, -1e4, -1e4, -1e4]
         );
 
-        update_valid_key_mask_incremental(&mut valid, 4, 3, 10);
-        assert_eq!(valid[9], 0.0);
+        // Chunk 1 partial (2 valid tokens): [0..5) unmasked.
+        update_valid_key_mask_incremental(&mut valid, 1, 3, 2, 10);
+        assert_eq!(
+            valid,
+            vec![0.0, 0.0, 0.0, 0.0, 0.0, -1e4, -1e4, -1e4, -1e4, -1e4]
+        );
+
+        // Chunk 1 full, chunk 2 full, chunk 3 partial clamped at max_seq_len=10.
+        update_valid_key_mask_incremental(&mut valid, 1, 3, 3, 10);
+        update_valid_key_mask_incremental(&mut valid, 2, 3, 3, 10);
+        update_valid_key_mask_incremental(&mut valid, 3, 3, 3, 10);
+        assert_eq!(valid, vec![0.0; 10]);
+
+        // Past max_seq_len is a no-op.
+        update_valid_key_mask_incremental(&mut valid, 4, 3, 3, 10);
+        assert_eq!(valid, vec![0.0; 10]);
 
         let json = r#"{
             "compact_mask": true,
@@ -905,5 +1019,77 @@ mod tests {
             extras.intra_causal_mask_input.as_deref(),
             Some("chunk_causal_mask")
         );
+    }
+
+    fn sample_manifest(name: &str, hf_id: &str, dim: usize, buckets: Vec<usize>) -> ModelManifest {
+        ModelManifest {
+            name: name.to_string(),
+            hf_id: hf_id.to_string(),
+            kind: ModelKind::Embedding,
+            pooling: crate::manifest::PoolingMode::Last,
+            dim,
+            buckets,
+            max_length: 8192,
+            normalize: true,
+            query_prefix: Some("Instruct: test\nQuery: ".to_string()),
+            model_file: "model.mlpackage".to_string(),
+            tokenizer_file: "tokenizer.json".to_string(),
+            compute_plan: None,
+            vision_model_file: None,
+            text_model_file: None,
+            shape_mode: Some("multifunction".to_string()),
+            function_names: None,
+            mask_input: None,
+            mask_dtype: None,
+            batch_sizes: None,
+            batch_functions: None,
+            compat_mode: None,
+            bucket_files: None,
+            quantize: None,
+            stateful: false,
+            stateful_chunk_size: None,
+            pad_token_id: None,
+        }
+    }
+
+    #[test]
+    fn short_router_compat_checks_manifest_invariants() {
+        let stateful = sample_manifest(
+            "qwen3-embedding-0.6b-8k-fp16",
+            "Qwen/Qwen3-Embedding-0.6B",
+            1024,
+            vec![512],
+        );
+        let mut short = sample_manifest(
+            "qwen3-embedding-0.6b-int8",
+            "Qwen/Qwen3-Embedding-0.6B",
+            1024,
+            vec![128, 512, 1024],
+        );
+        short.max_length = 1024;
+        assert_eq!(
+            StatefulAneEmbedder::check_short_router_compat(&stateful, &short).unwrap(),
+            1024
+        );
+
+        let mut bad_hf = short.clone();
+        bad_hf.hf_id = "BAAI/bge-small-en-v1.5".to_string();
+        assert!(StatefulAneEmbedder::check_short_router_compat(&stateful, &bad_hf).is_err());
+
+        let mut bad_dim = short.clone();
+        bad_dim.dim = 384;
+        assert!(StatefulAneEmbedder::check_short_router_compat(&stateful, &bad_dim).is_err());
+
+        let mut bad_norm = short.clone();
+        bad_norm.normalize = false;
+        assert!(StatefulAneEmbedder::check_short_router_compat(&stateful, &bad_norm).is_err());
+
+        let mut bad_prefix = short.clone();
+        bad_prefix.query_prefix = None;
+        assert!(StatefulAneEmbedder::check_short_router_compat(&stateful, &bad_prefix).is_err());
+
+        let mut empty_buckets = short;
+        empty_buckets.buckets.clear();
+        assert!(StatefulAneEmbedder::check_short_router_compat(&stateful, &empty_buckets).is_err());
     }
 }
