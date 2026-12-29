@@ -242,7 +242,7 @@ Homebrew Formula 在 [`packaging/homebrew/ane-sidecar.rb`](packaging/homebrew/an
 
 ### 默认安全策略
 
-服务默认只绑定 `127.0.0.1:8765`，启用 localhost CORS 和 `Host` 校验。`ane-sidecar mcp` 默认作为轻量 stdio 代理，通过仅限当前用户的 `0600` Unix Domain Socket（`~/.ane-sidecar/daemon.sock`）连到同一个共享 daemon（未启动时自动在后台拉起），让多个 IDE 窗口和 Agent 共享一份模型内存、批处理队列和按工作区动态托管的文件监听；如需单进程隔离运行可加 `--standalone`。传 `--allow-root <dir>` 可以把 `/v1/search` 和 MCP 的文件/索引访问限制在指定目录里。stdio MCP（`ane-sidecar mcp`）始终开启；HTTP `POST /mcp` 默认关闭，需要显式传入 `--enable-http-mcp --auth-token <token>` 才会打开。`ane-sidecar pull` 会自动校验 `SHA256SUMS.txt`；自定义 `--url` 如果没传 `--sha256 <hex>`，必须显式加上 `--allow-unverified`。
+服务默认只绑定 `127.0.0.1:8765`，启用 localhost CORS 和 `Host` 校验。`ane-sidecar mcp` 默认作为轻量 stdio 代理，通过仅限当前用户的 `0600` Unix Domain Socket（`~/.ane-sidecar/daemon.sock`）连到同一个共享 daemon（未启动时自动在后台拉起），让多个 IDE 窗口和 Agent 共享一份模型内存、批处理队列和按工作区动态托管的文件监听；如需单进程隔离运行可加 `--standalone`。MCP 共暴露 11 个工具：带过滤的 `ane_search`（支持 `path_glob`、`lang`、`git_modified_only`）、按 token 预算打包的 `ane_pack_context`、跨 Agent 共享本地语义记忆（`ane_remember`、`ane_recall`、`ane_forget`，存储在 `~/.ane-sidecar/memories.db`，切换模型时自动重嵌入）、`ane_find_similar`、懒加载 `CLIP-ViT-B/32` 的 `ane_search_images`、`ane_index_path`、`ane_rerank`、`ane_status` 和 `ane_audit`。传 `--allow-root <dir>` 可以把 `/v1/search` 和 MCP 的文件/索引访问限制在指定目录里。stdio MCP（`ane-sidecar mcp`）始终开启；HTTP `POST /mcp` 默认关闭，需要显式传入 `--enable-http-mcp --auth-token <token>` 才会打开。`ane-sidecar pull` 会自动校验 `SHA256SUMS.txt`；自定义 `--url` 如果没传 `--sha256 <hex>`，必须显式加上 `--allow-unverified`。
 
 ## 更多文档
 

@@ -15,11 +15,11 @@ use serde::Serialize;
 use tokio::sync::RwLock;
 
 use ane_coreml::{
-    current_thermal_state, sample_gpu_telemetry, ComputePlanReport, GpuSnapshot, PowerSampler,
-    QosClass,
+    current_thermal_state, sample_gpu_telemetry, ComputePlanReport, ComputeTarget, GpuSnapshot,
+    PowerSampler, QosClass,
 };
-use ane_engine::{AneEmbedder, AneReranker, StatefulAneEmbedder};
-use ane_index::{spawn_watcher, IndexStore, WatcherHandle};
+use ane_engine::{resolve_model_dir, AneClipEngine, AneEmbedder, AneReranker, StatefulAneEmbedder};
+use ane_index::{default_memory_db_path, spawn_watcher, IndexStore, WatcherHandle};
 
 pub use batcher::{BatcherConfig, BatcherStatsSnapshot, EmbedBatcher};
 pub use mcp::{
@@ -115,8 +115,10 @@ pub struct AppState {
     pub reranker: Option<Arc<AneReranker>>,
     pub batcher: Option<EmbedBatcher>,
     pub default_workspace: Option<PathBuf>,
+    pub memory_db_path: PathBuf,
     pub allowed_roots: std::sync::RwLock<Vec<PathBuf>>,
     watched_workspaces: std::sync::Mutex<HashMap<PathBuf, WatcherHandle>>,
+    clip_engine: std::sync::Mutex<Option<(String, Arc<AneClipEngine>)>>,
     pub http_mcp_enabled: bool,
     pub auth_token: Option<String>,
     pub stats: Arc<ServerStats>,
@@ -151,8 +153,10 @@ impl AppState {
             reranker,
             batcher,
             default_workspace,
+            memory_db_path: default_memory_db_path(),
             allowed_roots: std::sync::RwLock::new(allowed_roots),
             watched_workspaces: std::sync::Mutex::new(HashMap::new()),
+            clip_engine: std::sync::Mutex::new(None),
             http_mcp_enabled: false,
             auth_token: None,
             stats: Arc::new(ServerStats::new()),
@@ -170,6 +174,45 @@ impl AppState {
     pub fn with_stateful_embedder(mut self, stateful: Arc<StatefulAneEmbedder>) -> Self {
         self.stateful_embedder = Some(stateful);
         self
+    }
+
+    /// Override the cross-agent semantic memory SQLite database path.
+    pub fn with_memory_db_path(mut self, path: PathBuf) -> Self {
+        self.memory_db_path = path;
+        self
+    }
+
+    /// Lazily load and cache the CLIP dual-encoder model (`clip-vit-base-patch32` by default)
+    /// for multimodal `ane_search_images` calls.
+    pub fn get_or_load_clip_engine(&self, model_name: Option<&str>) -> Result<Arc<AneClipEngine>> {
+        let name = model_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("clip-vit-base-patch32");
+        {
+            let guard = self
+                .clip_engine
+                .lock()
+                .map_err(|_| anyhow::anyhow!("clip_engine mutex poisoned"))?;
+            if let Some((cached_name, engine)) = guard.as_ref() {
+                if cached_name.eq_ignore_ascii_case(name) {
+                    return Ok(Arc::clone(engine));
+                }
+            }
+        }
+        let target = self
+            .embedder
+            .as_ref()
+            .map(|e| e.compute_target())
+            .unwrap_or(ComputeTarget::CpuAndNeuralEngine);
+        let dir = resolve_model_dir(name)?;
+        let loaded = Arc::new(AneClipEngine::load(&dir, target)?);
+        let mut guard = self
+            .clip_engine
+            .lock()
+            .map_err(|_| anyhow::anyhow!("clip_engine mutex poisoned"))?;
+        *guard = Some((name.to_string(), Arc::clone(&loaded)));
+        Ok(loaded)
     }
 
     /// Configure foreground-safe interactive adaptive throttling and worker thread QoS.

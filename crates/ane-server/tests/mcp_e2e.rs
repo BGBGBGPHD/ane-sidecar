@@ -91,6 +91,12 @@ async fn mcp_full_lifecycle_and_error_handling() {
         .collect();
     for expected in [
         "ane_search",
+        "ane_pack_context",
+        "ane_remember",
+        "ane_recall",
+        "ane_forget",
+        "ane_find_similar",
+        "ane_search_images",
         "ane_index_path",
         "ane_rerank",
         "ane_status",
@@ -101,7 +107,7 @@ async fn mcp_full_lifecycle_and_error_handling() {
             "missing expected MCP tool '{expected}' in {names:?}"
         );
     }
-    assert_eq!(tools.len(), 5, "expected exactly 5 tools, got {names:?}");
+    assert_eq!(tools.len(), 11, "expected exactly 11 tools, got {names:?}");
     for tool in tools {
         assert!(
             tool["inputSchema"].is_object(),
@@ -228,6 +234,16 @@ async fn mcp_workspace_sandbox_enforced_for_search_and_index() {
         (11, "ane_search", json!({ "query": "x", "path": traversal })),
         (12, "ane_index_path", json!({ "path": "/etc" })),
         (13, "ane_index_path", json!({ "path": traversal })),
+        (
+            15,
+            "ane_find_similar",
+            json!({ "file": "/etc/hosts", "start_line": 1, "end_line": 2, "path": allowed.display().to_string() }),
+        ),
+        (
+            16,
+            "ane_search_images",
+            json!({ "query": "cat", "dir": "/etc" }),
+        ),
     ] {
         let resp = handle_jsonrpc_message(
             json!({

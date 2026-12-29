@@ -1277,7 +1277,7 @@ mod tests {
         assert_eq!(status, 200);
         let json: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(json["id"], 7);
-        assert_eq!(json["result"]["tools"].as_array().unwrap().len(), 5);
+        assert_eq!(json["result"]["tools"].as_array().unwrap().len(), 11);
 
         // Notification -> 202 Accepted with empty body
         let (status, body) = post_raw(

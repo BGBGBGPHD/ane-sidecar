@@ -12,7 +12,10 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tracing::{debug, info, warn};
 
-use ane_index::{default_db_path_for_workspace, IndexStore, SearchOptions};
+use ane_index::{
+    default_db_path_for_workspace, pack_context, ForgetFilter, IndexStore, MemoryStore,
+    RecallOptions, RememberOptions, SearchFilters, SearchOptions,
+};
 
 use crate::AppState;
 
@@ -474,7 +477,7 @@ fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "ane_search",
-            "description": "Hybrid semantic + BM25 + ANE rerank search over local codebase/docs.",
+            "description": "Hybrid semantic + BM25 + ANE rerank search over local codebase/docs with optional path, language, and git-modified filters.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -496,9 +499,238 @@ fn tool_definitions() -> Vec<Value> {
                         "type": "boolean",
                         "default": true,
                         "description": "Whether to run ANE cross-encoder reranking on top candidates."
+                    },
+                    "path_glob": {
+                        "type": "string",
+                        "description": "Optional glob filter relative to workspace root (e.g. '*.rs', 'crates/ane-server/**')."
+                    },
+                    "lang": {
+                        "type": "string",
+                        "description": "Optional language filter (e.g. 'rust'/'rs', 'python'/'py', 'typescript'/'ts')."
+                    },
+                    "git_modified_only": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Restrict results to files modified/untracked according to git status."
                     }
                 },
                 "required": ["query"]
+            }
+        }),
+        json!({
+            "name": "ane_pack_context",
+            "description": "Retrieve, merge adjacent spans, hydrate from disk, and pack the highest-signal code snippets and optional shared memories strictly within a token budget.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Question or task description to pack context for."
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Optional workspace root path."
+                    },
+                    "max_tokens": {
+                        "type": "integer",
+                        "minimum": 256,
+                        "maximum": 32000,
+                        "default": 4000,
+                        "description": "Maximum estimated token budget for packed output."
+                    },
+                    "path_glob": {
+                        "type": "string",
+                        "description": "Optional glob filter relative to workspace root."
+                    },
+                    "lang": {
+                        "type": "string",
+                        "description": "Optional language filter."
+                    },
+                    "git_modified_only": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Restrict code spans to git-modified files."
+                    },
+                    "use_rerank": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Whether to apply ANE cross-encoder reranking."
+                    },
+                    "include_memories": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Include up to 15% budget of relevant cross-agent shared memories."
+                    }
+                },
+                "required": ["query"]
+            }
+        }),
+        json!({
+            "name": "ane_remember",
+            "description": "Store a persistent semantic memory shared across agents (Antigravity, WorkBuddy, Codex) on the local ANE.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "content": {
+                        "type": "string",
+                        "description": "Fact, architecture decision, pitfall, or preference to remember."
+                    },
+                    "scope": {
+                        "type": "string",
+                        "description": "Namespace: 'global', 'project' (current workspace), or custom string. Defaults to 'project' when a workspace is active."
+                    },
+                    "tags": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional lowercase tags for filtering."
+                    },
+                    "source": {
+                        "type": "string",
+                        "description": "Optional agent name (e.g. 'antigravity', 'codex', 'workbuddy')."
+                    }
+                },
+                "required": ["content"]
+            }
+        }),
+        json!({
+            "name": "ane_recall",
+            "description": "Recall relevant persistent memories shared across agents using hybrid vector + BM25 + recency + optional ANE reranking.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Natural language query to recall memories for."
+                    },
+                    "scope": {
+                        "type": "string",
+                        "description": "'all', 'global', 'project', or explicit scope. Default searches active project scope plus 'global'."
+                    },
+                    "tags": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional tags; returned memories must include all listed tags."
+                    },
+                    "top_k": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "default": 5,
+                        "description": "Maximum number of memories to return."
+                    },
+                    "use_rerank": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Whether to rerank candidate memories on ANE."
+                    }
+                },
+                "required": ["query"]
+            }
+        }),
+        json!({
+            "name": "ane_forget",
+            "description": "Delete memories by ID or filter criteria (refuses unconfirmed wipe-all).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "description": "Delete a specific memory by numeric ID."
+                    },
+                    "scope": {
+                        "type": "string",
+                        "description": "Delete memories matching this scope ('global', 'project', or explicit)."
+                    },
+                    "tag": {
+                        "type": "string",
+                        "description": "Delete memories carrying this tag."
+                    },
+                    "older_than_days": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Delete memories not updated within this many days."
+                    },
+                    "confirm_all": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Must be true to delete all memories when no filter is supplied."
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "ane_find_similar",
+            "description": "Find semantically similar code/text chunks across the workspace given a file and line range (useful for deduplication and refactoring).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "File path (relative to workspace or absolute inside allowed roots)."
+                    },
+                    "start_line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "1-indexed starting line of the reference snippet."
+                    },
+                    "end_line": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "1-indexed ending line (inclusive) of the reference snippet."
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Optional workspace root path."
+                    },
+                    "top_k": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "default": 8,
+                        "description": "Maximum number of similar chunks to return."
+                    },
+                    "exclude_same_file": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "If true, exclude all matches from the source file itself."
+                    },
+                    "path_glob": {
+                        "type": "string",
+                        "description": "Optional glob filter relative to workspace root."
+                    },
+                    "lang": {
+                        "type": "string",
+                        "description": "Optional language filter."
+                    }
+                },
+                "required": ["file", "start_line", "end_line"]
+            }
+        }),
+        json!({
+            "name": "ane_search_images",
+            "description": "Semantic image search over a local directory using CLIP-ViT-B/32 on the Apple Neural Engine (lazily loaded).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Visual or conceptual text description to match images against."
+                    },
+                    "dir": {
+                        "type": "string",
+                        "description": "Directory containing images (must be inside allowed workspace roots)."
+                    },
+                    "top_k": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "default": 5,
+                        "description": "Maximum number of image hits to return."
+                    },
+                    "model": {
+                        "type": "string",
+                        "default": "clip-vit-base-patch32",
+                        "description": "CLIP model preset name."
+                    }
+                },
+                "required": ["query", "dir"]
             }
         }),
         json!({
@@ -541,7 +773,7 @@ fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ane_status",
-            "description": "Inspect loaded models, MLComputePlan ANE op coverage %, live GPU utilization %, and workspace index stats.",
+            "description": "Inspect loaded models, MLComputePlan ANE op coverage %, live GPU utilization %, watched workspaces, and index/memory stats.",
             "inputSchema": {
                 "type": "object",
                 "properties": {}
@@ -577,6 +809,32 @@ async fn handle_tools_call(
             Ok(val) => val,
             Err(msg) => return jsonrpc_error(id, -32602, msg),
         },
+        "ane_pack_context" => match call_ane_pack_context(&args, state, default_workspace).await {
+            Ok(val) => val,
+            Err(msg) => return jsonrpc_error(id, -32602, msg),
+        },
+        "ane_remember" => match call_ane_remember(&args, state, default_workspace).await {
+            Ok(val) => val,
+            Err(msg) => return jsonrpc_error(id, -32602, msg),
+        },
+        "ane_recall" => match call_ane_recall(&args, state, default_workspace).await {
+            Ok(val) => val,
+            Err(msg) => return jsonrpc_error(id, -32602, msg),
+        },
+        "ane_forget" => match call_ane_forget(&args, state, default_workspace).await {
+            Ok(val) => val,
+            Err(msg) => return jsonrpc_error(id, -32602, msg),
+        },
+        "ane_find_similar" => match call_ane_find_similar(&args, state, default_workspace).await {
+            Ok(val) => val,
+            Err(msg) => return jsonrpc_error(id, -32602, msg),
+        },
+        "ane_search_images" => {
+            match call_ane_search_images(&args, state, default_workspace).await {
+                Ok(val) => val,
+                Err(msg) => return jsonrpc_error(id, -32602, msg),
+            }
+        }
         "ane_index_path" => match call_ane_index_path(&args, state, default_workspace).await {
             Ok(val) => val,
             Err(msg) => return jsonrpc_error(id, -32602, msg),
@@ -591,6 +849,83 @@ async fn handle_tools_call(
     };
 
     jsonrpc_ok(id, result)
+}
+
+fn parse_search_filters(args: &Value) -> SearchFilters {
+    SearchFilters {
+        path_glob: args
+            .get("path_glob")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        lang: args.get("lang").and_then(Value::as_str).map(str::to_string),
+        git_modified_only: args
+            .get("git_modified_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    }
+}
+
+fn parse_string_array(args: &Value, key: &str) -> std::result::Result<Vec<String>, String> {
+    let Some(val) = args.get(key) else {
+        return Ok(Vec::new());
+    };
+    let arr = val
+        .as_array()
+        .ok_or_else(|| format!("Invalid params: '{key}' must be an array of strings"))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let s = item
+            .as_str()
+            .ok_or_else(|| format!("Invalid params: all entries in '{key}' must be strings"))?;
+        out.push(s.to_string());
+    }
+    Ok(out)
+}
+
+fn active_project_scope(state: &AppState, default_workspace: Option<&Path>) -> Option<String> {
+    let ws = default_workspace
+        .map(Path::to_path_buf)
+        .or_else(|| state.default_workspace.clone())?;
+    let canon = std::fs::canonicalize(&ws).unwrap_or(ws);
+    Some(format!("project:{}", canon.display()))
+}
+
+fn resolve_remember_scope(
+    raw: Option<&str>,
+    state: &AppState,
+    default_workspace: Option<&Path>,
+) -> String {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some("project") => {
+            active_project_scope(state, default_workspace).unwrap_or_else(|| "global".to_string())
+        }
+        Some(other) => other.to_string(),
+        None => {
+            active_project_scope(state, default_workspace).unwrap_or_else(|| "global".to_string())
+        }
+    }
+}
+
+fn resolve_recall_scopes(
+    raw: Option<&str>,
+    state: &AppState,
+    default_workspace: Option<&Path>,
+) -> Vec<String> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some("all") => Vec::new(),
+        Some("global") => vec!["global".to_string()],
+        Some("project") => active_project_scope(state, default_workspace)
+            .into_iter()
+            .collect(),
+        Some(other) => vec![other.to_string()],
+        None => {
+            let mut scopes = vec!["global".to_string()];
+            if let Some(proj) = active_project_scope(state, default_workspace) {
+                scopes.push(proj);
+            }
+            scopes
+        }
+    }
 }
 
 async fn call_ane_search(
@@ -623,6 +958,7 @@ async fn call_ane_search(
         .get("use_rerank")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let filters = parse_search_filters(args);
 
     let reranker = if use_rerank {
         state.reranker.clone()
@@ -635,7 +971,14 @@ async fn call_ane_search(
     let outcome = tokio::task::spawn_blocking(move || -> Result<Value> {
         let store = IndexStore::open_for_workspace(&workspace_for_task)?;
         let opts = SearchOptions { top_k, use_rerank };
-        let hits = store.search(&query_for_task, &embedder, reranker.as_deref(), &opts)?;
+        let hits = store.search_filtered(
+            &query_for_task,
+            &embedder,
+            reranker.as_deref(),
+            &opts,
+            &filters,
+            Some(&workspace_for_task),
+        )?;
         Ok(json!({
             "query": query_for_task,
             "path": workspace_for_task.display().to_string(),
@@ -652,6 +995,426 @@ async fn call_ane_search(
         },
         Ok(Err(err)) => mcp_tool_error(format!("search failed: {err}")),
         Err(err) => mcp_tool_error(format!("search task panicked: {err}")),
+    })
+}
+
+async fn call_ane_pack_context(
+    args: &Value,
+    state: &Arc<AppState>,
+    default_workspace: Option<&Path>,
+) -> std::result::Result<Value, String> {
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Invalid params: missing required string argument 'query'".to_string())?
+        .to_string();
+    let workspace = state.resolve_allowed_workspace_with_default(
+        args.get("path").and_then(Value::as_str),
+        default_workspace,
+    )?;
+    let Some(embedder) = state.embedder.clone() else {
+        return Ok(mcp_tool_error("no embedding model is loaded"));
+    };
+
+    let max_tokens = args
+        .get("max_tokens")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(4000)
+        .clamp(256, 32_000);
+    let use_rerank = args
+        .get("use_rerank")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let include_memories = args
+        .get("include_memories")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let filters = parse_search_filters(args);
+    let reranker = if use_rerank {
+        state.reranker.clone()
+    } else {
+        None
+    };
+
+    let mem_db_path = state.memory_db_path.clone();
+    let mem_scopes = resolve_recall_scopes(None, state, Some(&workspace));
+    let workspace_for_task = workspace.clone();
+    let query_for_task = query.clone();
+    let outcome = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let store = IndexStore::open_for_workspace(&workspace_for_task)?;
+        let opts = SearchOptions {
+            top_k: 24,
+            use_rerank,
+        };
+        let hits = store.search_filtered(
+            &query_for_task,
+            &embedder,
+            reranker.as_deref(),
+            &opts,
+            &filters,
+            Some(&workspace_for_task),
+        )?;
+        let memories = if include_memories && mem_db_path.is_file() {
+            MemoryStore::open(&mem_db_path)
+                .and_then(|ms| {
+                    ms.recall(
+                        &query_for_task,
+                        &embedder,
+                        reranker.as_deref(),
+                        &RecallOptions {
+                            scopes: mem_scopes,
+                            tags: Vec::new(),
+                            source: None,
+                            top_k: 5,
+                            use_rerank,
+                        },
+                    )
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let packed = pack_context(
+            &query_for_task,
+            &workspace_for_task,
+            &hits,
+            memories,
+            max_tokens,
+        );
+        Ok(serde_json::to_value(packed)?)
+    })
+    .await;
+
+    Ok(match outcome {
+        Ok(Ok(payload)) => match serde_json::to_string_pretty(&payload) {
+            Ok(text) => mcp_tool_text(text),
+            Err(err) => mcp_tool_error(format!("failed to format packed context: {err}")),
+        },
+        Ok(Err(err)) => mcp_tool_error(format!("pack_context failed: {err}")),
+        Err(err) => mcp_tool_error(format!("pack_context task panicked: {err}")),
+    })
+}
+
+async fn call_ane_remember(
+    args: &Value,
+    state: &Arc<AppState>,
+    default_workspace: Option<&Path>,
+) -> std::result::Result<Value, String> {
+    let content = args
+        .get("content")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "Invalid params: missing required non-empty string 'content'".to_string())?
+        .to_string();
+    let tags = parse_string_array(args, "tags")?;
+    let source = args
+        .get("source")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let scope = resolve_remember_scope(
+        args.get("scope").and_then(Value::as_str),
+        state,
+        default_workspace,
+    );
+    let Some(embedder) = state.embedder.clone() else {
+        return Ok(mcp_tool_error("no embedding model is loaded"));
+    };
+    let mem_db_path = state.memory_db_path.clone();
+    let outcome = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let store = MemoryStore::open(&mem_db_path)?;
+        let (record, created) = store.remember(
+            &content,
+            &embedder,
+            &RememberOptions {
+                scope,
+                tags,
+                source,
+            },
+        )?;
+        Ok(json!({
+            "created": created,
+            "memory": record
+        }))
+    })
+    .await;
+
+    Ok(match outcome {
+        Ok(Ok(payload)) => match serde_json::to_string_pretty(&payload) {
+            Ok(text) => mcp_tool_text(text),
+            Err(err) => mcp_tool_error(format!("failed to format memory result: {err}")),
+        },
+        Ok(Err(err)) => mcp_tool_error(format!("remember failed: {err}")),
+        Err(err) => mcp_tool_error(format!("remember task panicked: {err}")),
+    })
+}
+
+async fn call_ane_recall(
+    args: &Value,
+    state: &Arc<AppState>,
+    default_workspace: Option<&Path>,
+) -> std::result::Result<Value, String> {
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "Invalid params: missing required non-empty string 'query'".to_string())?
+        .to_string();
+    let tags = parse_string_array(args, "tags")?;
+    let scopes = resolve_recall_scopes(
+        args.get("scope").and_then(Value::as_str),
+        state,
+        default_workspace,
+    );
+    let top_k = args
+        .get("top_k")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(5)
+        .max(1);
+    let use_rerank = args
+        .get("use_rerank")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let Some(embedder) = state.embedder.clone() else {
+        return Ok(mcp_tool_error("no embedding model is loaded"));
+    };
+    let reranker = if use_rerank {
+        state.reranker.clone()
+    } else {
+        None
+    };
+    let mem_db_path = state.memory_db_path.clone();
+    let outcome = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let store = MemoryStore::open(&mem_db_path)?;
+        let hits = store.recall(
+            &query,
+            &embedder,
+            reranker.as_deref(),
+            &RecallOptions {
+                scopes,
+                tags,
+                source: None,
+                top_k,
+                use_rerank,
+            },
+        )?;
+        Ok(json!({
+            "query": query,
+            "count": hits.len(),
+            "memories": hits
+        }))
+    })
+    .await;
+
+    Ok(match outcome {
+        Ok(Ok(payload)) => match serde_json::to_string_pretty(&payload) {
+            Ok(text) => mcp_tool_text(text),
+            Err(err) => mcp_tool_error(format!("failed to format recalled memories: {err}")),
+        },
+        Ok(Err(err)) => mcp_tool_error(format!("recall failed: {err}")),
+        Err(err) => mcp_tool_error(format!("recall task panicked: {err}")),
+    })
+}
+
+async fn call_ane_forget(
+    args: &Value,
+    state: &Arc<AppState>,
+    default_workspace: Option<&Path>,
+) -> std::result::Result<Value, String> {
+    let scope = args.get("scope").and_then(Value::as_str).map(|s| {
+        if s.trim() == "project" {
+            active_project_scope(state, default_workspace).unwrap_or_else(|| "global".to_string())
+        } else {
+            s.trim().to_string()
+        }
+    });
+    let filter = ForgetFilter {
+        id: args.get("id").and_then(Value::as_i64),
+        scope,
+        tag: args.get("tag").and_then(Value::as_str).map(str::to_string),
+        older_than_days: args.get("older_than_days").and_then(Value::as_u64),
+        confirm_all: args
+            .get("confirm_all")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
+    let mem_db_path = state.memory_db_path.clone();
+    let outcome = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let store = MemoryStore::open(&mem_db_path)?;
+        let deleted = store.forget(&filter)?;
+        Ok(json!({ "deleted": deleted }))
+    })
+    .await;
+
+    Ok(match outcome {
+        Ok(Ok(payload)) => match serde_json::to_string_pretty(&payload) {
+            Ok(text) => mcp_tool_text(text),
+            Err(err) => mcp_tool_error(format!("failed to format forget result: {err}")),
+        },
+        Ok(Err(err)) => mcp_tool_error(format!("forget failed: {err}")),
+        Err(err) => mcp_tool_error(format!("forget task panicked: {err}")),
+    })
+}
+
+async fn call_ane_find_similar(
+    args: &Value,
+    state: &Arc<AppState>,
+    default_workspace: Option<&Path>,
+) -> std::result::Result<Value, String> {
+    let file_str = args
+        .get("file")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "Invalid params: missing required string argument 'file'".to_string())?;
+    let start_line = args
+        .get("start_line")
+        .and_then(Value::as_u64)
+        .filter(|&n| n >= 1)
+        .ok_or_else(|| "Invalid params: 'start_line' must be a positive integer".to_string())?
+        as usize;
+    let end_line = args
+        .get("end_line")
+        .and_then(Value::as_u64)
+        .filter(|&n| n >= start_line as u64)
+        .ok_or_else(|| "Invalid params: 'end_line' must be >= start_line".to_string())?
+        as usize;
+
+    let workspace = state.resolve_allowed_workspace_with_default(
+        args.get("path").and_then(Value::as_str),
+        default_workspace,
+    )?;
+
+    let raw_file = Path::new(file_str);
+    let candidate_file = if raw_file.is_absolute() {
+        raw_file.to_path_buf()
+    } else {
+        workspace.join(raw_file)
+    };
+    let canon_file = std::fs::canonicalize(&candidate_file).map_err(|err| {
+        format!(
+            "source file '{}' does not exist or is unreadable: {err}",
+            candidate_file.display()
+        )
+    })?;
+    if !canon_file.starts_with(&workspace) {
+        return Err(format!(
+            "source file '{}' is outside allowed workspace '{}'",
+            canon_file.display(),
+            workspace.display()
+        ));
+    }
+
+    let Some(embedder) = state.embedder.clone() else {
+        return Ok(mcp_tool_error("no embedding model is loaded"));
+    };
+
+    let top_k = args
+        .get("top_k")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(8)
+        .max(1);
+    let exclude_same_file = args
+        .get("exclude_same_file")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let filters = parse_search_filters(args);
+    let rel_file = canon_file
+        .strip_prefix(&workspace)
+        .ok()
+        .map(|p| p.display().to_string().replace('\\', "/"));
+
+    let workspace_for_task = workspace.clone();
+    let outcome = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let text = std::fs::read_to_string(&canon_file)?;
+        let lines: Vec<&str> = text.lines().collect();
+        anyhow::ensure!(!lines.is_empty(), "source file is empty");
+        let s_idx = start_line.saturating_sub(1).min(lines.len() - 1);
+        let e_idx = end_line.min(lines.len());
+        let snippet = lines[s_idx..e_idx].join("\n");
+        let query_vec = embedder.embed_one(&snippet)?.embedding;
+        let store = IndexStore::open_for_workspace(&workspace_for_task)?;
+        let hits = store.find_similar_by_vector(
+            &query_vec,
+            top_k,
+            rel_file.as_deref(),
+            Some((start_line, end_line)),
+            exclude_same_file,
+            &filters,
+            Some(&workspace_for_task),
+        )?;
+        Ok(json!({
+            "source_file": rel_file,
+            "start_line": start_line,
+            "end_line": end_line,
+            "count": hits.len(),
+            "hits": hits
+        }))
+    })
+    .await;
+
+    Ok(match outcome {
+        Ok(Ok(payload)) => match serde_json::to_string_pretty(&payload) {
+            Ok(text) => mcp_tool_text(text),
+            Err(err) => mcp_tool_error(format!("failed to format similar results: {err}")),
+        },
+        Ok(Err(err)) => mcp_tool_error(format!("find_similar failed: {err}")),
+        Err(err) => mcp_tool_error(format!("find_similar task panicked: {err}")),
+    })
+}
+
+async fn call_ane_search_images(
+    args: &Value,
+    state: &Arc<AppState>,
+    default_workspace: Option<&Path>,
+) -> std::result::Result<Value, String> {
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "Invalid params: missing required string argument 'query'".to_string())?
+        .to_string();
+    let dir_str = args
+        .get("dir")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "Invalid params: missing required string argument 'dir'".to_string())?;
+    let target_dir =
+        state.resolve_allowed_workspace_with_default(Some(dir_str), default_workspace)?;
+    let top_k = args
+        .get("top_k")
+        .and_then(Value::as_u64)
+        .map(|n| n as usize)
+        .unwrap_or(5)
+        .max(1);
+    let model_name = args
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
+    let state_clone = Arc::clone(state);
+    let dir_for_task = target_dir.clone();
+    let query_for_task = query.clone();
+    let outcome = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let clip = state_clone.get_or_load_clip_engine(model_name.as_deref())?;
+        let hits = clip.search_images_in_dir(&dir_for_task, &query_for_task, top_k)?;
+        Ok(json!({
+            "query": query_for_task,
+            "dir": dir_for_task.display().to_string(),
+            "count": hits.len(),
+            "hits": hits
+        }))
+    })
+    .await;
+
+    Ok(match outcome {
+        Ok(Ok(payload)) => match serde_json::to_string_pretty(&payload) {
+            Ok(text) => mcp_tool_text(text),
+            Err(err) => mcp_tool_error(format!("failed to format image search results: {err}")),
+        },
+        Ok(Err(err)) => mcp_tool_error(format!("search_images failed: {err}")),
+        Err(err) => mcp_tool_error(format!("search_images task panicked: {err}")),
     })
 }
 
@@ -835,6 +1598,20 @@ async fn call_ane_status(state: &Arc<AppState>, default_workspace: Option<&Path>
         .into_iter()
         .map(|p| p.display().to_string())
         .collect();
+    let mem_db_path = state.memory_db_path.clone();
+    let memory_stats = tokio::task::spawn_blocking(move || -> Option<Value> {
+        if !mem_db_path.is_file() {
+            return None;
+        }
+        let store = MemoryStore::open(&mem_db_path).ok()?;
+        let stats = store.stats().ok()?;
+        Some(json!({
+            "db_path": mem_db_path.display().to_string(),
+            "stats": stats
+        }))
+    })
+    .await
+    .unwrap_or(None);
 
     let payload = json!({
         "device": "Apple Neural Engine",
@@ -864,7 +1641,8 @@ async fn call_ane_status(state: &Arc<AppState>, default_workspace: Option<&Path>
         "workspace": workspace.map(|p| p.display().to_string()),
         "allowed_roots": allowed_roots,
         "watched_workspaces": watched_workspaces,
-        "index_stats": index_stats
+        "index_stats": index_stats,
+        "memory_stats": memory_stats
     });
 
     match serde_json::to_string_pretty(&payload) {
@@ -954,6 +1732,12 @@ mod tests {
             names,
             vec![
                 "ane_search",
+                "ane_pack_context",
+                "ane_remember",
+                "ane_recall",
+                "ane_forget",
+                "ane_find_similar",
+                "ane_search_images",
                 "ane_index_path",
                 "ane_rerank",
                 "ane_status",

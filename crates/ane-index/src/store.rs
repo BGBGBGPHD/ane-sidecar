@@ -110,6 +110,169 @@ impl Default for SearchOptions {
     }
 }
 
+/// Optional metadata filters applied to hybrid code search and similarity lookup.
+#[derive(Debug, Clone, Default)]
+pub struct SearchFilters {
+    pub path_glob: Option<String>,
+    pub lang: Option<String>,
+    pub git_modified_only: bool,
+}
+
+impl SearchFilters {
+    /// Returns `true` when no filter constraint is active.
+    pub fn is_empty(&self) -> bool {
+        self.path_glob
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+            && self.lang.as_deref().is_none_or(|s| s.trim().is_empty())
+            && !self.git_modified_only
+    }
+}
+
+/// Zero-dependency glob matcher supporting `*`, `?`, and `**` against normalized `/` paths.
+pub fn glob_matches(pattern: &str, path: &str) -> bool {
+    let pat = pattern.trim().replace('\\', "/");
+    let text = path.trim().replace('\\', "/");
+    if pat.is_empty() {
+        return true;
+    }
+    let pat_chars: Vec<char> = pat.chars().collect();
+    let txt_chars: Vec<char> = text.chars().collect();
+    let (m, n) = (pat_chars.len(), txt_chars.len());
+    let mut dp = vec![vec![false; n + 1]; m + 1];
+    dp[0][0] = true;
+    for i in 1..=m {
+        if pat_chars[i - 1] == '*' {
+            dp[i][0] = dp[i - 1][0];
+        }
+    }
+    for i in 1..=m {
+        let p = pat_chars[i - 1];
+        let is_double_star =
+            p == '*' && ((i >= 2 && pat_chars[i - 2] == '*') || (i < m && pat_chars[i] == '*'));
+        for j in 1..=n {
+            let t = txt_chars[j - 1];
+            dp[i][j] = if p == '*' {
+                if is_double_star {
+                    dp[i - 1][j] || dp[i][j - 1]
+                } else {
+                    dp[i - 1][j] || (t != '/' && dp[i][j - 1])
+                }
+            } else if p == '?' {
+                t != '/' && dp[i - 1][j - 1]
+            } else {
+                p == t && dp[i - 1][j - 1]
+            };
+        }
+    }
+    // Also allow basename-only patterns like "*.rs" without "**/" prefix.
+    if dp[m][n] {
+        return true;
+    }
+    if !pat.contains('/') {
+        if let Some(pos) = text.rfind('/') {
+            return glob_matches(&pat, &text[pos + 1..]);
+        }
+    }
+    false
+}
+
+fn normalize_lang_filter(lang: &str) -> String {
+    match lang.trim().to_ascii_lowercase().as_str() {
+        "rs" => "rust".to_string(),
+        "py" => "python".to_string(),
+        "ts" | "tsx" => "typescript".to_string(),
+        "js" | "jsx" | "mjs" | "cjs" => "javascript".to_string(),
+        "md" => "markdown".to_string(),
+        "yml" => "yaml".to_string(),
+        "sh" | "zsh" | "bash" => "shell".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn git_modified_paths(workspace: &Path) -> Result<HashSet<String>> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(workspace)
+        .args(["status", "--porcelain", "-uall"])
+        .output()
+        .with_context(|| format!("failed to invoke git status in {}", workspace.display()))?;
+    ensure!(
+        output.status.success(),
+        "git status failed in {}: {}",
+        workspace.display(),
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    let mut paths = HashSet::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        if line.len() <= 3 {
+            continue;
+        }
+        let raw_path = line[3..].trim();
+        let path_part = raw_path
+            .rsplit_once(" -> ")
+            .map(|(_, new_p)| new_p)
+            .unwrap_or(raw_path)
+            .trim_matches('"')
+            .replace('\\', "/");
+        if !path_part.is_empty() {
+            paths.insert(path_part);
+        }
+    }
+    Ok(paths)
+}
+
+fn apply_search_filters(
+    candidates: Vec<SearchHit>,
+    filters: &SearchFilters,
+    workspace_root: Option<&Path>,
+) -> Result<Vec<SearchHit>> {
+    if filters.is_empty() {
+        return Ok(candidates);
+    }
+    let glob_pat = filters
+        .path_glob
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let lang_norm = filters
+        .lang
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(normalize_lang_filter);
+    let modified = if filters.git_modified_only {
+        let root = workspace_root
+            .context("git_modified_only filter requires a workspace_root directory")?;
+        Some(git_modified_paths(root)?)
+    } else {
+        None
+    };
+
+    Ok(candidates
+        .into_iter()
+        .filter(|hit| {
+            if let Some(pat) = glob_pat {
+                if !glob_matches(pat, &hit.file_path) {
+                    return false;
+                }
+            }
+            if let Some(ref want_lang) = lang_norm {
+                if normalize_lang_filter(&hit.language) != *want_lang {
+                    return false;
+                }
+            }
+            if let Some(ref mod_set) = modified {
+                let norm = hit.file_path.replace('\\', "/");
+                if !mod_set.contains(&norm) {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect())
+}
+
 /// Compute the default SQLite index database path for `workspace`:
 /// `<canonical_workspace>/.ane-sidecar/index.db`.
 pub fn default_db_path_for_workspace(workspace: &Path) -> PathBuf {
@@ -795,13 +958,165 @@ impl IndexStore {
         query_vec: &[f32],
         opts: &SearchOptions,
     ) -> Result<Vec<SearchHit>> {
+        self.search_with_vector_filtered(query, query_vec, opts, &SearchFilters::default(), None)
+    }
+
+    /// Run filtered hybrid search (`path_glob`, `lang`, `git_modified_only`) with optional
+    /// ANE reranking. Delegates directly to [`Self::search`] when `filters` is empty.
+    pub fn search_filtered(
+        &self,
+        query: &str,
+        embedder: &AneEmbedder,
+        reranker: Option<&AneReranker>,
+        opts: &SearchOptions,
+        filters: &SearchFilters,
+        workspace_root: Option<&Path>,
+    ) -> Result<Vec<SearchHit>> {
+        if filters.is_empty() {
+            return self.search(query, embedder, reranker, opts);
+        }
+        if opts.top_k == 0 || query.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        {
+            let conn = self.lock_conn()?;
+            check_model_compatibility_conn(
+                &conn,
+                &self.db_path,
+                &embedder.manifest().name,
+                &embedder.manifest().hf_id,
+                embedder.manifest().dim,
+            )?;
+        }
+
+        let query_vec = embedder.embed_query(query)?.embedding;
+        let use_active_rerank = opts.use_rerank && reranker.is_some();
+        let base_pool = if use_active_rerank {
+            adaptive_rerank_pool_size(opts.top_k).max(opts.top_k)
+        } else {
+            RRF_CANDIDATE_POOL.max(opts.top_k)
+        };
+        let fetch_pool = (base_pool.saturating_mul(8)).max(200);
+        let raw_candidates = self.retrieve_candidates(query, &query_vec, fetch_pool)?;
+        let mut candidates = apply_search_filters(raw_candidates, filters, workspace_root)?;
+
+        if opts.use_rerank {
+            if let Some(reranker) = reranker {
+                if !candidates.is_empty() {
+                    let rerank_limit = candidates.len().min(MAX_RERANK_CANDIDATES);
+                    let rerank_slice = &candidates[..rerank_limit];
+                    let docs: Vec<String> = rerank_slice
+                        .iter()
+                        .map(|c| {
+                            extract_rerank_window(&c.file_path, &c.snippet, query, RERANK_MAX_CHARS)
+                        })
+                        .collect();
+                    let (reranked, _tokens) = reranker.rerank(query, &docs, None)?;
+                    let rerank_scores: Vec<(usize, f32)> = reranked
+                        .into_iter()
+                        .map(|r| (r.index, r.raw_logit))
+                        .collect();
+                    let mut hits = fuse_rrf_and_rerank(rerank_slice, &rerank_scores, opts.top_k);
+                    if opts.top_k > rerank_limit && candidates.len() > rerank_limit {
+                        let max_rrf = candidates
+                            .iter()
+                            .map(|h| h.rrf_score)
+                            .fold(0.0f32, f32::max);
+                        let tail_end = opts.top_k.min(candidates.len());
+                        for mut tail_hit in candidates.drain(rerank_limit..tail_end) {
+                            tail_hit.score = if max_rrf > 0.0 {
+                                (tail_hit.rrf_score / max_rrf).clamp(0.0, 1.0) * 0.5
+                            } else {
+                                0.0
+                            };
+                            hits.push(tail_hit);
+                        }
+                    }
+                    return Ok(hits);
+                }
+            }
+        }
+
+        candidates.truncate(opts.top_k);
+        normalize_rrf_scores(&mut candidates);
+        Ok(candidates)
+    }
+
+    /// Run filtered hybrid search using a caller-supplied query embedding.
+    pub fn search_with_vector_filtered(
+        &self,
+        query: &str,
+        query_vec: &[f32],
+        opts: &SearchOptions,
+        filters: &SearchFilters,
+        workspace_root: Option<&Path>,
+    ) -> Result<Vec<SearchHit>> {
         if opts.top_k == 0 {
             return Ok(Vec::new());
         }
-        let pool_size = RRF_CANDIDATE_POOL.max(opts.top_k);
-        let mut hits = self.retrieve_candidates(query, query_vec, pool_size)?;
+        let base_pool = RRF_CANDIDATE_POOL.max(opts.top_k);
+        let pool_size = if filters.is_empty() {
+            base_pool
+        } else {
+            (base_pool.saturating_mul(8)).max(200)
+        };
+        let raw = self.retrieve_candidates(query, query_vec, pool_size)?;
+        let mut hits = apply_search_filters(raw, filters, workspace_root)?;
         hits.truncate(opts.top_k);
         normalize_rrf_scores(&mut hits);
+        Ok(hits)
+    }
+
+    /// Find semantically similar chunks across the workspace using a query embedding, excluding
+    /// overlapping lines from `source_file` (or the entire file when `exclude_same_file` is set).
+    #[allow(clippy::too_many_arguments)]
+    pub fn find_similar_by_vector(
+        &self,
+        query_vec: &[f32],
+        top_k: usize,
+        source_file: Option<&str>,
+        exclude_lines: Option<(usize, usize)>,
+        exclude_same_file: bool,
+        filters: &SearchFilters,
+        workspace_root: Option<&Path>,
+    ) -> Result<Vec<SearchHit>> {
+        if top_k == 0 || query_vec.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pool_size = (top_k.saturating_mul(10)).max(200);
+        let raw = self.retrieve_candidates("", query_vec, pool_size)?;
+        let filtered = apply_search_filters(raw, filters, workspace_root)?;
+        let src_norm = source_file.map(|s| s.replace('\\', "/"));
+
+        let mut hits: Vec<SearchHit> = filtered
+            .into_iter()
+            .filter(|h| {
+                let Some(ref src) = src_norm else {
+                    return true;
+                };
+                if h.file_path.replace('\\', "/") != *src {
+                    return true;
+                }
+                if exclude_same_file {
+                    return false;
+                }
+                if let Some((ex_start, ex_end)) = exclude_lines {
+                    let overlaps = h.start_line <= ex_end && h.end_line >= ex_start;
+                    return !overlaps;
+                }
+                true
+            })
+            .collect();
+
+        hits.truncate(top_k);
+        let max_vec = hits.iter().map(|h| h.vector_score).fold(0.0f32, f32::max);
+        for h in &mut hits {
+            h.score = if max_vec > 0.0 {
+                (h.vector_score / max_vec).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+        }
         Ok(hits)
     }
 
@@ -3846,5 +4161,117 @@ mod tests {
         assert_eq!(adaptive_rerank_pool_size(8), 20);
         assert_eq!(adaptive_rerank_pool_size(25), 25);
         assert_eq!(adaptive_rerank_pool_size(100), MAX_RERANK_CANDIDATES);
+    }
+
+    #[test]
+    fn glob_matches_supports_star_double_star_question_and_basename() {
+        assert!(glob_matches("*.rs", "crates/ane-cli/src/main.rs"));
+        assert!(!glob_matches("*.py", "crates/ane-cli/src/main.rs"));
+        assert!(glob_matches(
+            "crates/ane-server/**",
+            "crates/ane-server/src/mcp.rs"
+        ));
+        assert!(!glob_matches(
+            "crates/ane-server/**",
+            "crates/ane-index/src/store.rs"
+        ));
+        assert!(glob_matches("src/*/mod.rs", "src/foo/mod.rs"));
+        assert!(!glob_matches("src/*/mod.rs", "src/a/b/mod.rs"));
+        assert!(glob_matches("file?.rs", "file1.rs"));
+    }
+
+    #[test]
+    fn filtered_search_and_find_similar_exclude_source_overlap() {
+        let dir = std::env::temp_dir().join(format!("ane-filters-similar-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("index.db");
+        let store = IndexStore::open(&db).unwrap();
+
+        let make_chunk =
+            |file: &str, line_start: usize, line_end: usize, lang: &str, text: &str| CodeChunk {
+                file_path: file.to_string(),
+                start_line: line_start,
+                end_line: line_end,
+                language: lang.to_string(),
+                content: text.to_string(),
+                content_hash: blake3::hash(text.as_bytes()).to_hex().to_string(),
+            };
+
+        store
+            .upsert_file_chunks(
+                "crates/a/lib.rs",
+                "h1",
+                4,
+                &[
+                    make_chunk("crates/a/lib.rs", 1, 10, "rust", "alpha target snippet"),
+                    make_chunk("crates/a/lib.rs", 20, 30, "rust", "alpha duplicate later"),
+                ],
+                &[vec![1.0, 0.0, 0.0, 0.0], vec![0.98, 0.02, 0.0, 0.0]],
+            )
+            .unwrap();
+        store
+            .upsert_file_chunks(
+                "scripts/tool.py",
+                "h2",
+                4,
+                &[make_chunk(
+                    "scripts/tool.py",
+                    1,
+                    8,
+                    "python",
+                    "alpha python mirror",
+                )],
+                &[vec![0.95, 0.05, 0.0, 0.0]],
+            )
+            .unwrap();
+
+        let py_only = store
+            .search_with_vector_filtered(
+                "alpha",
+                &[1.0, 0.0, 0.0, 0.0],
+                &SearchOptions {
+                    top_k: 5,
+                    use_rerank: false,
+                },
+                &SearchFilters {
+                    lang: Some("py".to_string()),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(py_only.len(), 1);
+        assert_eq!(py_only[0].file_path, "scripts/tool.py");
+
+        let sim = store
+            .find_similar_by_vector(
+                &[1.0, 0.0, 0.0, 0.0],
+                5,
+                Some("crates/a/lib.rs"),
+                Some((1, 10)),
+                false,
+                &SearchFilters::default(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(sim.len(), 2);
+        assert_eq!(sim[0].start_line, 20);
+
+        let sim_other_file = store
+            .find_similar_by_vector(
+                &[1.0, 0.0, 0.0, 0.0],
+                5,
+                Some("crates/a/lib.rs"),
+                Some((1, 10)),
+                true,
+                &SearchFilters::default(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(sim_other_file.len(), 1);
+        assert_eq!(sim_other_file[0].file_path, "scripts/tool.py");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
