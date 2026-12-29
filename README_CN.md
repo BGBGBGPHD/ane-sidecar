@@ -249,7 +249,6 @@ Homebrew Formula 在 [`packaging/homebrew/ane-sidecar.rb`](packaging/homebrew/an
 - [`docs/ANE_ENGINEERING_NOTES.md`](docs/ANE_ENGINEERING_NOTES.md)：M4 ANE 问题与修复记录
 - [`docs/MODELS.md`](docs/MODELS.md)：模型预设、FP16 与 W8A16 对比、自定义 HF 转换
 - [`examples/`](examples/)：OpenAI Python SDK、LangChain、LlamaIndex、MCP JSON 配置和 `curl_demo.sh`
-- [`docs/LAUNCH_KIT.md`](docs/LAUNCH_KIT.md)：Show HN、r/LocalLLaMA、X、V2EX 和小红书发布草稿
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) 和 [`SECURITY.md`](SECURITY.md)
 
 ## 开源协议

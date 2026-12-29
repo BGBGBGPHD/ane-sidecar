@@ -250,7 +250,6 @@ The server binds to `127.0.0.1:8765` with localhost CORS and `Host` checks enabl
 - [`docs/ANE_ENGINEERING_NOTES.md`](docs/ANE_ENGINEERING_NOTES.md): M4 ANE issues and fixes
 - [`docs/MODELS.md`](docs/MODELS.md): model presets, FP16 vs W8A16 guide, custom HF conversion
 - [`examples/`](examples/): OpenAI Python SDK, LangChain, LlamaIndex, MCP JSON configs, `curl_demo.sh`
-- [`docs/LAUNCH_KIT.md`](docs/LAUNCH_KIT.md): launch drafts for Show HN, r/LocalLLaMA, X, V2EX, and Xiaohongshu
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`SECURITY.md`](SECURITY.md)
 
 ## License
