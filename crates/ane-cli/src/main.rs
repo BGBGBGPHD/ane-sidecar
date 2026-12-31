@@ -85,9 +85,8 @@ enum SkillClient {
 enum Commands {
     /// One-command quickstart: pull starter 4D ANE models if missing, index & serve locally.
     Up {
-        /// Workspace directory to index and watch (pass --no-watch to skip).
-        #[arg(default_value = ".")]
-        workspace: PathBuf,
+        /// Workspace directory to index and watch (defaults to current directory unless in $HOME or /; pass --no-watch to skip).
+        workspace: Option<PathBuf>,
         /// Use Chinese 4D retrieval stack (`bge-small-zh-v1.5-ane4d` + `bge-reranker-base-ane4d`).
         #[arg(long)]
         zh: bool,
@@ -981,9 +980,23 @@ fn select_up_models(zh: bool, int8: bool, no_rerank: bool) -> (&'static str, Opt
     (embed, rerank)
 }
 
+fn should_skip_implicit_up_watch(cwd: &Path, home: Option<&Path>) -> bool {
+    let cwd_canon = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    if cwd_canon == Path::new("/") {
+        return true;
+    }
+    if let Some(h) = home {
+        let home_canon = fs::canonicalize(h).unwrap_or_else(|_| h.to_path_buf());
+        if cwd_canon == home_canon {
+            return true;
+        }
+    }
+    false
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn cmd_up(
-    workspace: PathBuf,
+    workspace: Option<PathBuf>,
     zh: bool,
     int8: bool,
     host: String,
@@ -1055,7 +1068,26 @@ async fn cmd_up(
         }
     };
 
-    let watch = if no_watch { None } else { Some(workspace) };
+    let watch = if no_watch {
+        None
+    } else if let Some(ws) = workspace {
+        Some(ws)
+    } else {
+        let cwd = std::env::current_dir().context("failed to determine current directory")?;
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        if should_skip_implicit_up_watch(&cwd, home.as_deref()) {
+            eprintln!(
+                "[ane-sidecar] Skipping auto-indexing of '{}' to avoid indexing your entire home/root directory.",
+                cwd.display()
+            );
+            eprintln!(
+                "[ane-sidecar] Run `cd /path/to/your/project && ane-sidecar up --open` or pass `ane-sidecar up <dir>` explicitly."
+            );
+            None
+        } else {
+            Some(cwd)
+        }
+    };
 
     cmd_serve(
         ServeOptions {
@@ -5969,6 +6001,17 @@ mod tests {
                 no_watch: false,
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn up_watch_guard_skips_implicit_home_and_root() {
+        let home = Path::new("/tmp/fake-home-ane-test");
+        assert!(should_skip_implicit_up_watch(home, Some(home)));
+        assert!(should_skip_implicit_up_watch(Path::new("/"), Some(home)));
+        assert!(!should_skip_implicit_up_watch(
+            &home.join("projects/demo"),
+            Some(home)
         ));
     }
 }

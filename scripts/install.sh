@@ -6,7 +6,7 @@ set -eu
 # and when run directly from a local source checkout.
 
 REPO_SLUG="BGBGBGPHD/ane-sidecar"
-VERSION=""
+VERSION="${ANE_SIDECAR_VERSION:-}"
 FROM_SOURCE=0
 SKIP_MODELS=0
 WITH_ZH=0
@@ -166,10 +166,34 @@ download_prebuilt_binary() {
     if [ -n "${VERSION}" ]; then
         TAG="${VERSION}"
     else
-        API_URL="https://api.github.com/repos/${REPO_SLUG}/releases/latest"
-        TAG="$(curl -fsSL "${API_URL}" 2>/dev/null | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+        RELEASES_URL="https://api.github.com/repos/${REPO_SLUG}/releases?per_page=20"
+        RELEASES_JSON="$(curl -fsSL "${RELEASES_URL}" 2>/dev/null || true)"
+        if [ -n "${RELEASES_JSON}" ]; then
+            if command -v python3 >/dev/null 2>&1; then
+                TAG="$(printf '%s' "${RELEASES_JSON}" | python3 -c '
+import json, re, sys
+try:
+    rels = json.load(sys.stdin)
+except Exception:
+    rels = []
+for r in rels:
+    if r.get("draft") or r.get("prerelease"):
+        continue
+    t = str(r.get("tag_name") or "")
+    if re.match(r"^v[0-9]+\.[0-9]+\.[0-9]+", t):
+        print(t)
+        break
+' 2>/dev/null || true)"
+            else
+                TAG="$(printf '%s' "${RELEASES_JSON}" | tr ',' '\n' | sed -n 's/.*"tag_name":[[:space:]]*"\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*[^"]*\)".*/\1/p' | head -n 1 || true)"
+            fi
+        fi
         if [ -z "${TAG}" ]; then
-            warn "No published GitHub Release found at ${API_URL}."
+            API_URL="https://api.github.com/repos/${REPO_SLUG}/releases/latest"
+            TAG="$(curl -fsSL "${API_URL}" 2>/dev/null | sed -n 's/.*"tag_name":[[:space:]]*"\(v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*[^"]*\)".*/\1/p' | head -n 1 || true)"
+        fi
+        if [ -z "${TAG}" ]; then
+            warn "No published semver GitHub Release (vX.Y.Z) found for ${REPO_SLUG}."
             return 1
         fi
     fi
@@ -370,11 +394,11 @@ Installation complete!
   Binary: ${INSTALL_PATH}
 
 Next steps:
-  1. Start indexing, OpenAI API & live Dashboard in one command:
-     ${UP_CMD}
+  1. cd into a project directory, then start indexing, OpenAI API & Dashboard:
+     cd /path/to/your/project && ${UP_CMD}
 
-  2. Connect Claude Code (or --client cursor / codex):
-     ane-sidecar install-mcp --client claude-code --workspace .
+  2. Connect your IDE / coding agents (Antigravity, WorkBuddy, Codex, VS Code, Claude Code, Cursor):
+     ane-sidecar install-mcp --client all --workspace .
 
   3. Watch live ANE / GPU watts:
      ane-sidecar top
