@@ -30,23 +30,57 @@ jobs:
       - name: Build release binary
         run: cargo build --release --target aarch64-apple-darwin -p ane-cli
 
-      - name: Package release archive and SHA256 checksum
+      - name: Package release archive, MCPB bundle, and SHA256 checksum
         env:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          VERSION="${TAG#v}"
           PKG_NAME="ane-sidecar-${TAG}-aarch64-apple-darwin"
-          STAGE_DIR="$(mktemp -d)/${PKG_NAME}"
+          MCPB_NAME="ane-sidecar-${TAG}-darwin-arm64.mcpb"
+          STAGE_ROOT="$(mktemp -d)"
+          STAGE_DIR="${STAGE_ROOT}/${PKG_NAME}"
           mkdir -p "${STAGE_DIR}/converter"
 
           cp target/aarch64-apple-darwin/release/ane-sidecar "${STAGE_DIR}/ane-sidecar"
           cp LICENSE README.md "${STAGE_DIR}/"
           cp converter/convert.py converter/models.yaml converter/pyproject.toml "${STAGE_DIR}/converter/"
+          tar -C "${STAGE_ROOT}" -czf "${PKG_NAME}.tar.gz" "${PKG_NAME}"
 
-          tar -C "$(dirname "${STAGE_DIR}")" -czf "${PKG_NAME}.tar.gz" "${PKG_NAME}"
-          shasum -a 256 "${PKG_NAME}.tar.gz" > SHA256SUMS.txt
+          MCPB_STAGE="${STAGE_ROOT}/mcpb"
+          mkdir -p "${MCPB_STAGE}/bin"
+          cp target/aarch64-apple-darwin/release/ane-sidecar "${MCPB_STAGE}/bin/ane-sidecar"
+          chmod 755 "${MCPB_STAGE}/bin/ane-sidecar"
+          cp editors/vscode/icon.png "${MCPB_STAGE}/icon.png"
+          VERSION="${VERSION}" python3 -c '
+          import json, os
+          manifest = {
+              "manifest_version": "0.2",
+              "name": "ane-sidecar",
+              "display_name": "ANE-Sidecar (Apple Neural Engine)",
+              "version": os.environ["VERSION"],
+              "description": "Local retrieval, reranking, context packing & cross-agent memory on Apple Neural Engine (0 GPU ops).",
+              "author": {"name": "ANE-Sidecar Contributors", "url": "https://github.com/BGBGBGPHD/ane-sidecar"},
+              "repository": {"type": "git", "url": "https://github.com/BGBGBGPHD/ane-sidecar.git"},
+              "homepage": "https://bgbgbgphd.github.io/ane-sidecar/",
+              "icon": "icon.png",
+              "license": "MIT",
+              "server": {
+                  "type": "binary",
+                  "entry_point": "bin/ane-sidecar",
+                  "mcp_config": {"command": "${__dirname}/bin/ane-sidecar", "args": ["mcp"]},
+              },
+              "compatibility": {"platforms": ["darwin"]},
+          }
+          with open(os.path.join("'"${MCPB_STAGE}"'", "manifest.json"), "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          '
+          OUT_DIR="${PWD}"
+          (cd "${MCPB_STAGE}" && zip -qr "${OUT_DIR}/${MCPB_NAME}" manifest.json bin/ane-sidecar icon.png)
 
-          ls -lh "${PKG_NAME}.tar.gz" SHA256SUMS.txt
+          shasum -a 256 "${PKG_NAME}.tar.gz" "${MCPB_NAME}" > SHA256SUMS.txt
+          ls -lh "${PKG_NAME}.tar.gz" "${MCPB_NAME}" SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -55,4 +89,5 @@ jobs:
           generate_release_notes: true
           files: |
             ane-sidecar-${{ github.ref_name }}-aarch64-apple-darwin.tar.gz
+            ane-sidecar-${{ github.ref_name }}-darwin-arm64.mcpb
             SHA256SUMS.txt

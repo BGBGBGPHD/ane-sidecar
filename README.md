@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/BGBGBGPHD/ane-sidecar/releases/tag/v0.1.0"><img alt="Release" src="https://img.shields.io/badge/release-v0.1.0-0f172a" /></a>
+  <a href="https://github.com/BGBGBGPHD/ane-sidecar/releases/tag/v0.2.0"><img alt="Release" src="https://img.shields.io/badge/release-v0.2.0-0f172a" /></a>
   <a href="https://github.com/BGBGBGPHD/ane-sidecar/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/BGBGBGPHD/ane-sidecar/actions/workflows/ci.yml/badge.svg" /></a>
   <img alt="Works with" src="https://img.shields.io/badge/works%20with-Antigravity%20%C2%B7%20WorkBuddy%20%C2%B7%20Codex%20%C2%B7%20VS%20Code%20%C2%B7%20Claude%20Code%20%C2%B7%20Cursor-7c3aed" />
   <img alt="Platform" src="https://img.shields.io/badge/platform-Apple%20Silicon%20(arm64)-0f172a?logo=apple&logoColor=white" />
@@ -36,14 +36,17 @@ Runs on Apple Silicon macOS without Rust, Python, or Xcode.
 ### 1. Install
 
 ```bash
-# English 4D ANE starter models (~115 MB total)
+# Homebrew Tap (prebuilt arm64 binary)
+brew tap BGBGBGPHD/ane-sidecar && brew install ane-sidecar
+
+# Or standalone installer (English 4D ANE starter models, ~115 MB total)
 curl -fsSL https://raw.githubusercontent.com/BGBGBGPHD/ane-sidecar/main/scripts/install.sh | sh
 
 # Or Chinese 4D retrieval stack (bge-small-zh-v1.5-ane4d + bge-reranker-base-ane4d)
 curl -fsSL https://raw.githubusercontent.com/BGBGBGPHD/ane-sidecar/main/scripts/install.sh | sh -s -- --zh
 ```
 
-The installer selects the newest non-prerelease `vX.Y.Z` GitHub Release (pin a version with `--version v0.1.0` or `ANE_SIDECAR_VERSION=v0.1.0`).
+The installer selects the newest non-prerelease `vX.Y.Z` GitHub Release (pin a version with `--version v0.2.0` or `ANE_SIDECAR_VERSION=v0.2.0`).
 
 ### 2. Start inside a project folder
 
@@ -217,6 +220,7 @@ Homebrew formula: [`packaging/homebrew/ane-sidecar.rb`](packaging/homebrew/ane-s
 
 ## Documentation
 
+- [Project website](https://bgbgbgphd.github.io/ane-sidecar/)
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md): full Apple M4 benchmark tables, contention tests, scaling, and ranking parity
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): crate graph, Mermaid dataflow, locking invariants, handle pool, and prior art comparison
 - [`docs/ANE_ENGINEERING_NOTES.md`](docs/ANE_ENGINEERING_NOTES.md): M4 ANE issues and fixes

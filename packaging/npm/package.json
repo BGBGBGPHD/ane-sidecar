@@ -1,0 +1,44 @@
+{
+  "name": "ane-sidecar-mcp",
+  "version": "0.2.0",
+  "description": "Zero-dependency MCP stdio launcher for ane-sidecar (Apple Neural Engine local retrieval, reranking & cross-agent memory).",
+  "mcpName": "io.github.bgbgbgphd/ane-sidecar",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/BGBGBGPHD/ane-sidecar.git",
+    "directory": "packaging/npm"
+  },
+  "homepage": "https://bgbgbgphd.github.io/ane-sidecar/",
+  "bugs": {
+    "url": "https://github.com/BGBGBGPHD/ane-sidecar/issues"
+  },
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "bin": {
+    "ane-sidecar-mcp": "bin/ane-sidecar-mcp.js"
+  },
+  "files": [
+    "bin/",
+    "README.md"
+  ],
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "apple-neural-engine",
+    "apple-silicon",
+    "coreml",
+    "semantic-search",
+    "rag",
+    "embeddings",
+    "reranker",
+    "coding-agent"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

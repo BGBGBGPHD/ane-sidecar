@@ -27,7 +27,7 @@ dependencies = [
 
 [[package]]
 name = "ane-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ane-coreml",
  "ane-engine",
@@ -44,7 +44,7 @@ dependencies = [
 
 [[package]]
 name = "ane-coreml"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "ane-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ane-coreml",
  "anyhow",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "ane-index"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ane-engine",
  "anyhow",
@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "ane-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ane-coreml",
  "ane-engine",

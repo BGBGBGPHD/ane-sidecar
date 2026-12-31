@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ane-sidecar — Local Retrieval, Reranking &amp; Cross-Agent Memory on Apple Neural Engine</title>
+  <meta name="description" content="Single Rust daemon for coding agents on Apple Silicon: 11-tool MCP server, token-budget context packing, cross-agent semantic memory, cross-encoder reranking, and OpenAI-compatible HTTP API on the Apple Neural Engine (0 GPU ops, no Xcode, no Python at runtime)." />
+  <meta name="keywords" content="Apple Neural Engine, Apple Silicon, CoreML, MCP, coding agent, semantic search, local RAG, embeddings, reranker, Claude Code, Codex, VS Code, Antigravity, WorkBuddy, Rust" />
+  <link rel="canonical" href="https://bgbgbgphd.github.io/ane-sidecar/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="ane-sidecar — Apple Neural Engine retrieval layer for coding agents" />
+  <meta property="og:description" content="11-tool MCP server, context packing, cross-agent semantic memory, and OpenAI-compatible HTTP API on Apple Neural Engine. 0 GPU ops, 99.56%–99.78% ANE coverage." />
+  <meta property="og:url" content="https://bgbgbgphd.github.io/ane-sidecar/" />
+  <meta property="og:image" content="https://raw.githubusercontent.com/BGBGBGPHD/ane-sidecar/main/assets/social-preview.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="ane-sidecar — Local retrieval &amp; memory on Apple Neural Engine" />
+  <meta name="twitter:description" content="0 GPU ops, 11 MCP tools, shared daemon across Antigravity, WorkBuddy, Codex, VS Code, Claude Code &amp; Cursor." />
+  <meta name="twitter:image" content="https://raw.githubusercontent.com/BGBGBGPHD/ane-sidecar/main/assets/social-preview.png" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "ane-sidecar",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "macOS (Apple Silicon arm64)",
+    "softwareVersion": "0.2.0",
+    "license": "https://opensource.org/licenses/MIT",
+    "url": "https://bgbgbgphd.github.io/ane-sidecar/",
+    "downloadUrl": "https://github.com/BGBGBGPHD/ane-sidecar/releases/tag/v0.2.0",
+    "codeRepository": "https://github.com/BGBGBGPHD/ane-sidecar",
+    "description": "Local retrieval, reranking, token-budget context packing, and cross-agent semantic memory on Apple Neural Engine with 0 GPU ops, no Xcode, and no runtime Python."
+  }
+  </script>
+  <style>
+    :root {
+      --bg: #090d16;
+      --card: #101827;
+      --border: rgba(148, 163, 184, 0.16);
+      --text: #f1f5f9;
+      --soft: #cbd5e1;
+      --muted: #94a3b8;
+      --ane: #10b981;
+      --ane-hi: #34d399;
+      --cyan: #38bdf8;
+      --mono: ui-monospace, 'SF Mono', Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--sans); line-height: 1.55; }
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px 64px; }
+    header { padding: 24px 0; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border); gap: 16px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 20px; color: var(--text); }
+    nav { display: flex; gap: 20px; font-size: 14px; flex-wrap: wrap; }
+    nav a { color: var(--soft); }
+    .hero { padding: 56px 0 36px; text-align: center; background: radial-gradient(680px 320px at 50% 0%, rgba(16,185,129,0.14), transparent 70%); }
+    .pill { display: inline-block; font-family: var(--mono); font-size: 12px; color: var(--ane-hi); background: rgba(16,185,129,0.12); border: 1px solid rgba(16,185,129,0.38); padding: 6px 14px; border-radius: 999px; margin-bottom: 20px; }
+    h1 { font-size: clamp(32px, 5vw, 52px); line-height: 1.12; letter-spacing: -0.03em; margin: 0 auto 18px; max-width: 820px; }
+    h1 span { color: var(--ane-hi); }
+    .lead { font-size: 18px; color: var(--soft); max-width: 720px; margin: 0 auto 28px; }
+    .ctas { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-bottom: 36px; }
+    .btn { display: inline-block; padding: 12px 22px; border-radius: 10px; font-weight: 600; font-size: 15px; border: 1px solid var(--border); color: var(--text); background: var(--card); }
+    .btn.primary { background: var(--ane); color: #052e16; border-color: var(--ane); }
+    .btn.primary:hover { background: var(--ane-hi); text-decoration: none; }
+    .btn:hover { text-decoration: none; border-color: var(--cyan); }
+    .shot { width: 100%; border-radius: 14px; border: 1px solid var(--border); box-shadow: 0 24px 60px -24px rgba(0,0,0,0.8); margin-top: 12px; }
+    section { margin-top: 56px; }
+    h2 { font-size: 26px; letter-spacing: -0.02em; margin: 0 0 18px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; }
+    .card h3 { margin: 0 0 8px; font-size: 16px; color: var(--text); }
+    .card p { margin: 0; color: var(--soft); font-size: 14px; }
+    pre { margin: 0; padding: 16px 18px; background: #060911; border: 1px solid var(--border); border-radius: 10px; overflow-x: auto; font-family: var(--mono); font-size: 13px; color: #e2e8f0; }
+    code { font-family: var(--mono); font-size: 0.92em; color: var(--ane-hi); }
+    pre code { color: #e2e8f0; }
+    table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; font-size: 14px; }
+    th, td { padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; }
+    tr:last-child td { border-bottom: none; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; }
+    .stat { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
+    .stat .val { font-family: var(--mono); font-size: 26px; font-weight: 700; color: var(--ane-hi); }
+    .stat .lbl { font-size: 13px; color: var(--muted); margin-top: 4px; }
+    footer { margin-top: 64px; padding-top: 24px; border-top: 1px solid var(--border); color: var(--muted); font-size: 13px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">ane-sidecar</div>
+      <nav>
+        <a href="#install">Install</a>
+        <a href="#advantages">Why Harness</a>
+        <a href="#tools">11 MCP Tools</a>
+        <a href="#benchmarks">M4 Benchmarks</a>
+        <a href="https://github.com/BGBGBGPHD/ane-sidecar">GitHub</a>
+      </nav>
+    </header>
+
+    <main>
+      <div class="hero">
+        <div class="pill">v0.2.0 · Apple Silicon arm64 · MLComputePlan 0 GPU Ops</div>
+        <h1>Local retrieval &amp; memory on <span>Apple Neural Engine</span></h1>
+        <p class="lead">One Rust daemon giving coding agents (Antigravity, WorkBuddy, Codex, VS Code, Claude Code, Cursor) an 11-tool MCP server, cross-agent semantic memory, and OpenAI-compatible HTTP endpoints. No Xcode, no Python at runtime, Metal GPU left free for local LLMs.</p>
+        <div class="ctas">
+          <a class="btn primary" href="#install">Install in 30 seconds</a>
+          <a class="btn" href="https://github.com/BGBGBGPHD/ane-sidecar">View on GitHub</a>
+          <a class="btn" href="https://github.com/BGBGBGPHD/ane-sidecar/releases/tag/v0.2.0">Release v0.2.0</a>
+        </div>
+        <img class="shot" src="https://raw.githubusercontent.com/BGBGBGPHD/ane-sidecar/main/assets/dashboard-preview.png" alt="ANE-Sidecar live dark-mode dashboard showing 0.38 W GPU power, 99.6% ANE op coverage, and 0 GPU ops" />
+      </div>
+
+      <section id="benchmarks">
+        <h2>Measured on Apple M4 (16 GB, macOS 27.2)</h2>
+        <div class="stats">
+          <div class="stat"><div class="val">0</div><div class="lbl">GPU ops (MLComputePlan)</div></div>
+          <div class="stat"><div class="val">99.56%</div><div class="lbl">ANE ops (default EN 4D)</div></div>
+          <div class="stat"><div class="val">99.78%</div><div class="lbl">ANE ops (ZH/multi 4D)</div></div>
+          <div class="stat"><div class="val">0.12–0.41 W</div><div class="lbl">GPU power during ANE inference</div></div>
+          <div class="stat"><div class="val">6.25 ms</div><div class="lbl">100K-chunk hybrid search P50</div></div>
+        </div>
+        <p style="margin-top:14px;color:var(--muted);font-size:14px;">Full tables, GPU contention tests, Ollama concurrency caveats, IVF-Flat scaling, and raw JSON artifacts: <a href="https://github.com/BGBGBGPHD/ane-sidecar/blob/main/docs/BENCHMARKS.md">docs/BENCHMARKS.md</a>.</p>
+      </section>
+
+      <section id="install">
+        <h2>Install &amp; connect</h2>
+        <div class="grid">
+          <div class="card">
+            <h3>Homebrew Tap (prebuilt arm64 binary)</h3>
+            <pre><code>brew tap BGBGBGPHD/ane-sidecar
+brew install ane-sidecar</code></pre>
+          </div>
+          <div class="card">
+            <h3>Standalone installer</h3>
+            <pre><code>curl -fsSL https://raw.githubusercontent.com/BGBGBGPHD/ane-sidecar/main/scripts/install.sh | sh</code></pre>
+          </div>
+        </div>
+        <div class="card" style="margin-top:16px;">
+          <h3>Start inside a project &amp; wire up your agents</h3>
+          <pre><code>cd /path/to/your/project
+ane-sidecar up --open
+ane-sidecar install-mcp --client all --workspace .
+ane-sidecar install-skill --client all
+ane-sidecar install-plugin --workspace .   # Antigravity native plugin</code></pre>
+        </div>
+      </section>
+
+      <section id="advantages">
+        <h2>What it gives an agent harness</h2>
+        <div class="grid">
+          <div class="card"><h3>Fewer exploratory turns</h3><p><code>ane_pack_context</code> merges adjacent spans, hydrates exact lines from disk, and stays strictly within <code>max_tokens</code> instead of multi-turn grep and full-file read loops.</p></div>
+          <div class="card"><h3>Millisecond local reranking</h3><p><code>ane_rerank</code> and <code>POST /v1/rerank</code> filter noisy docs, logs, or web snippets on ANE before spending LLM input tokens.</p></div>
+          <div class="card"><h3>Cross-agent shared memory</h3><p><code>ane_remember</code> and <code>ane_recall</code> share <code>~/.ane-sidecar/memories.db</code> locally across Antigravity, WorkBuddy, Codex, and VS Code, auto-re-embedding on model switches.</p></div>
+          <div class="card"><h3>Semantic duplicate detection</h3><p><code>ane_find_similar</code> catches structurally similar code with different variable names that regex misses.</p></div>
+          <div class="card"><h3>Shared daemon, zero GPU contention</h3><p>Multiple IDE windows and subagents share one model over an owner-only <code>0600</code> Unix socket (<code>daemon.sock</code>) with auto-reconnect and zero Metal GPU contention.</p></div>
+          <div class="card"><h3>Lazy local image search</h3><p><code>ane_search_images</code> runs lazily loaded <code>CLIP-ViT-B/32</code> on ANE to pre-filter mockups or screenshots before calling a vision model.</p></div>
+        </div>
+      </section>
+
+      <section id="tools">
+        <h2>11 MCP tools over one shared daemon</h2>
+        <table>
+          <thead><tr><th>Tool</th><th>Purpose</th></tr></thead>
+          <tbody>
+            <tr><td><code>ane_search</code></td><td>Hybrid vector, FTS5 BM25, and ANE rerank search with <code>path_glob</code>, <code>lang</code>, and <code>git_modified_only</code> filters.</td></tr>
+            <tr><td><code>ane_pack_context</code></td><td>Token-budgeted code spans merged and hydrated from disk plus up to 15% budget of relevant shared memories.</td></tr>
+            <tr><td><code>ane_remember</code></td><td>Persist project or global notes locally with dedup, tag merging, and near-duplicate hints.</td></tr>
+            <tr><td><code>ane_recall</code></td><td>Hybrid vector + BM25 + recency boost + optional ANE reranking over shared memories.</td></tr>
+            <tr><td><code>ane_forget</code></td><td>Delete memories by ID, scope, tag, or age (unfiltered wipes require <code>confirm_all: true</code>).</td></tr>
+            <tr><td><code>ane_find_similar</code></td><td>Find semantically similar code chunks from a file line slice.</td></tr>
+            <tr><td><code>ane_search_images</code></td><td>Text-to-image semantic search with lazily loaded <code>CLIP-ViT-B/32</code>.</td></tr>
+            <tr><td><code>ane_index_path</code></td><td>Incrementally index a local directory on the ANE.</td></tr>
+            <tr><td><code>ane_rerank</code></td><td>Score and reorder candidate passages with the ANE cross-encoder.</td></tr>
+            <tr><td><code>ane_status</code></td><td>Models, <code>MLComputePlan</code> ANE %, GPU watts, watched workspaces, index/memory stats, and live dashboard URL.</td></tr>
+            <tr><td><code>ane_audit</code></td><td>Cached or fresh <code>MLComputePlan</code> JSON for loaded embedder and reranker models.</td></tr>
+          </tbody>
+        </table>
+      </section>
+    </main>
+
+    <footer>
+      <div>MIT License · Apple Silicon macOS · No Xcode · No Python at runtime</div>
+      <div>
+        <a href="https://github.com/BGBGBGPHD/ane-sidecar/blob/main/docs/ARCHITECTURE.md">Architecture</a> ·
+        <a href="https://github.com/BGBGBGPHD/ane-sidecar/blob/main/docs/BENCHMARKS.md">Benchmarks</a> ·
+        <a href="https://github.com/BGBGBGPHD/ane-sidecar/blob/main/docs/MODELS.md">Models</a> ·
+        <a href="https://github.com/BGBGBGPHD/ane-sidecar">GitHub</a>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>

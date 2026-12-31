@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://bgbgbgphd.github.io/ane-sidecar/sitemap.xml

@@ -2,19 +2,42 @@
   "name": "ane-sidecar",
   "displayName": "ANE-Sidecar (Apple Neural Engine)",
   "description": "Zero-GPU Apple Neural Engine semantic search, context packing, similar-code lookup, and cross-agent shared memory for VS Code.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "ane-sidecar",
+  "icon": "icon.png",
   "license": "MIT",
+  "homepage": "https://bgbgbgphd.github.io/ane-sidecar/",
+  "bugs": {
+    "url": "https://github.com/BGBGBGPHD/ane-sidecar/issues"
+  },
   "repository": {
     "type": "git",
-    "url": "https://github.com/BGBGBGPHD/ane-sidecar"
+    "url": "https://github.com/BGBGBGPHD/ane-sidecar",
+    "directory": "editors/vscode"
   },
+  "galleryBanner": {
+    "color": "#090d16",
+    "theme": "dark"
+  },
+  "keywords": [
+    "semantic search",
+    "mcp",
+    "apple neural engine",
+    "local rag",
+    "embeddings",
+    "reranker",
+    "coding agent",
+    "coreml",
+    "apple silicon",
+    "shared memory"
+  ],
   "engines": {
     "vscode": "^1.90.0"
   },
   "categories": [
-    "Other",
-    "Machine Learning"
+    "AI",
+    "Machine Learning",
+    "Other"
   ],
   "activationEvents": [
     "onStartupFinished"

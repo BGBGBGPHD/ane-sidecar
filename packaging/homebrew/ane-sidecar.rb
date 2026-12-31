@@ -1,17 +1,16 @@
 class AneSidecar < Formula
-  desc "Zero-GPU Apple Neural Engine local sidecar for embeddings, reranking, OpenAI API, and MCP"
-  homepage "https://github.com/BGBGBGPHD/ane-sidecar"
-  url "https://github.com/BGBGBGPHD/ane-sidecar/archive/refs/tags/v0.1.0.tar.gz"
-  sha256 "REPLACE_WITH_RELEASE_TARBALL_SHA256"
+  desc "Local retrieval, reranking, and cross-agent memory on Apple Neural Engine (0 GPU ops)"
+  homepage "https://bgbgbgphd.github.io/ane-sidecar/"
+  url "https://github.com/BGBGBGPHD/ane-sidecar/releases/download/v0.2.0/ane-sidecar-v0.2.0-aarch64-apple-darwin.tar.gz"
+  version "0.2.0"
+  sha256 "fc6a3093384ad922aa265aaf3cc85714871f06fa7ef0d91978fe1c59d8e573ec"
   license "MIT"
-  head "https://github.com/BGBGBGPHD/ane-sidecar.git", branch: "main"
 
   depends_on :macos
   depends_on arch: :arm64
-  depends_on "rust" => :build
 
   def install
-    system "cargo", "install", *std_cargo_args(path: "crates/ane-cli")
+    bin.install "ane-sidecar"
     pkgshare.install "converter"
   end
 
@@ -27,25 +26,24 @@ class AneSidecar < Formula
 
   def caveats
     <<~EOS
-      Convert starter CoreML ANE models (no Xcode required):
-        uv venv #{pkgshare}/converter/.venv --python 3.12
-        uv pip install --python #{pkgshare}/converter/.venv/bin/python -e #{pkgshare}/converter
-        #{pkgshare}/converter/.venv/bin/python #{pkgshare}/converter/convert.py --model bge-small-en-v1.5
-        #{pkgshare}/converter/.venv/bin/python #{pkgshare}/converter/convert.py --model ms-marco-minilm-l6
+      Quickstart (no Xcode, no Python at runtime):
+        cd /path/to/your/project
+        ane-sidecar up --open
 
-      Optional INT8 quantized embedding model:
-        #{pkgshare}/converter/.venv/bin/python #{pkgshare}/converter/convert.py \\
-          --model bge-small-en-v1.5 --quantize int8 --out-name bge-small-en-v1.5-int8
+      Chinese 4D retrieval stack:
+        ane-sidecar up --zh --open
 
-      Verify ANE placement and monitor live telemetry:
-        ane-sidecar audit
+      Wire up your IDE and coding agents (Antigravity, WorkBuddy, Codex, VS Code, Claude Code, Cursor):
+        ane-sidecar install-mcp --client all --workspace .
+        ane-sidecar install-skill --client all
+        ane-sidecar install-plugin --workspace .
+
+      Manage the shared background daemon or monitor live GPU watts:
+        ane-sidecar daemon status
         ane-sidecar top
 
-      Run as a background daemon (serves http://127.0.0.1:8765/dashboard):
+      Or run via Homebrew services (serves http://127.0.0.1:8765/dashboard):
         brew services start ane-sidecar
-
-      Or register as an MCP server in Claude Code:
-        claude mcp add ane-sidecar -- ane-sidecar mcp --workspace .
     EOS
   end
 

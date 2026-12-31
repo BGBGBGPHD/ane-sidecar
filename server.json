@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.bgbgbgphd/ane-sidecar",
+  "title": "ANE-Sidecar (Apple Neural Engine)",
+  "description": "Local retrieval, reranking, context packing & cross-agent memory on Apple Neural Engine (0 GPU ops).",
+  "version": "0.2.0",
+  "repository": {
+    "url": "https://github.com/BGBGBGPHD/ane-sidecar",
+    "source": "github"
+  },
+  "websiteUrl": "https://bgbgbgphd.github.io/ane-sidecar/",
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/BGBGBGPHD/ane-sidecar/releases/download/v0.2.0/ane-sidecar-v0.2.0-darwin-arm64.mcpb",
+      "fileSha256": "35af0789cec54bee57565a2d1b65c6d50d2e40065fe47115709693451e7fd021",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

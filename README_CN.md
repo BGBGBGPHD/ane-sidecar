@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/BGBGBGPHD/ane-sidecar/releases/tag/v0.1.0"><img alt="Release" src="https://img.shields.io/badge/release-v0.1.0-0f172a" /></a>
+  <a href="https://github.com/BGBGBGPHD/ane-sidecar/releases/tag/v0.2.0"><img alt="Release" src="https://img.shields.io/badge/release-v0.2.0-0f172a" /></a>
   <a href="https://github.com/BGBGBGPHD/ane-sidecar/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/BGBGBGPHD/ane-sidecar/actions/workflows/ci.yml/badge.svg" /></a>
   <img alt="Works with" src="https://img.shields.io/badge/works%20with-Antigravity%20%C2%B7%20WorkBuddy%20%C2%B7%20Codex%20%C2%B7%20VS%20Code%20%C2%B7%20Claude%20Code%20%C2%B7%20Cursor-7c3aed" />
   <img alt="Platform" src="https://img.shields.io/badge/platform-Apple%20Silicon%20(arm64)-0f172a?logo=apple&logoColor=white" />
@@ -36,14 +36,17 @@
 ### 1. 安装
 
 ```bash
-# 英文 4D ANE 默认模型（约 115 MB）
+# Homebrew Tap（预编译 arm64 二进制）
+brew tap BGBGBGPHD/ane-sidecar && brew install ane-sidecar
+
+# 或者独立安装脚本（英文 4D ANE 默认模型，约 115 MB）
 curl -fsSL https://raw.githubusercontent.com/BGBGBGPHD/ane-sidecar/main/scripts/install.sh | sh
 
 # 中文 4D 检索组合（bge-small-zh-v1.5-ane4d + bge-reranker-base-ane4d）
 curl -fsSL https://raw.githubusercontent.com/BGBGBGPHD/ane-sidecar/main/scripts/install.sh | sh -s -- --zh
 ```
 
-安装脚本会自动挑选最新的正式 semver Release（`vX.Y.Z`），也可以通过 `--version v0.1.0` 或 `ANE_SIDECAR_VERSION=v0.1.0` 固定版本。
+安装脚本会自动挑选最新的正式 semver Release（`vX.Y.Z`），也可以通过 `--version v0.2.0` 或 `ANE_SIDECAR_VERSION=v0.2.0` 固定版本。
 
 ### 2. 进入项目目录再启动
 
@@ -217,6 +220,7 @@ Homebrew Formula 在 [`packaging/homebrew/ane-sidecar.rb`](packaging/homebrew/an
 
 ## 更多文档
 
+- [项目主页](https://bgbgbgphd.github.io/ane-sidecar/)
 - [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)：Apple M4 完整基准表、并发抢占、扩展性与排序一致性
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)：crate 结构、Mermaid 数据流、锁不变量、handle pool 与横向对比
 - [`docs/ANE_ENGINEERING_NOTES.md`](docs/ANE_ENGINEERING_NOTES.md)：M4 ANE 问题与修复记录

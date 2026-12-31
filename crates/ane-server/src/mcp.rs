@@ -22,7 +22,7 @@ use crate::AppState;
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
 const SERVER_NAME: &str = "ane-sidecar";
-const SERVER_VERSION: &str = "0.1.0";
+const SERVER_VERSION: &str = "0.2.0";
 const REGISTER_WORKSPACE_METHOD: &str = "ane/register_workspace";
 
 /// Default Unix domain socket path for the shared local `ane-sidecar` daemon.
