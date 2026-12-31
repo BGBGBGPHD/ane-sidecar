@@ -2,7 +2,7 @@
   "name": "ane-sidecar-mcp",
   "version": "0.2.0",
   "description": "Zero-dependency MCP stdio launcher for ane-sidecar (Apple Neural Engine local retrieval, reranking & cross-agent memory).",
-  "mcpName": "io.github.bgbgbgphd/ane-sidecar",
+  "mcpName": "io.github.BGBGBGPHD/ane-sidecar",
   "license": "MIT",
   "repository": {
     "type": "git",

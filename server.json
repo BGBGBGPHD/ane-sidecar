@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.bgbgbgphd/ane-sidecar",
+  "name": "io.github.BGBGBGPHD/ane-sidecar",
   "title": "ANE-Sidecar (Apple Neural Engine)",
   "description": "Local retrieval, reranking, context packing & cross-agent memory on Apple Neural Engine (0 GPU ops).",
   "version": "0.2.0",
